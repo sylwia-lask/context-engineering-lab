@@ -1,0 +1,54 @@
+@if (store.selectedRequest(); as request) {
+  <div class="bar">
+    <label>
+      <span class="label">Request</span>
+      <select
+        class="field mono"
+        [value]="store.pinnedRequestId() ?? ''"
+        (change)="select($any($event.target).value)"
+      >
+        <option value="">Latest ({{ request.requestId }})</option>
+        @for (r of store.requests(); track r.requestId) {
+          <option [value]="r.requestId">{{ r.requestId }}</option>
+        }
+      </select>
+    </label>
+    <div class="size mono">
+      Prompt tokens reported by API:
+      <strong>{{ format(request.usage?.promptTokens) }}</strong>
+    </div>
+  </div>
+
+  <div class="legend">
+    @for (kind of kinds(); track kind) {
+      <span class="tag" [attr.data-kind]="kind">{{ kind }}</span>
+    }
+  </div>
+
+  <p class="hint">
+    Exactly what the model saw for this request. Token counts exist only for the whole request, so
+    entries show characters instead.
+  </p>
+
+  <ol>
+    @for (entry of entries(); track $index) {
+      <li class="entry" [attr.data-kind]="entry.kind">
+        <div class="entry-head">
+          <span class="tag" [attr.data-kind]="entry.kind">{{ entry.label }}</span>
+          <span class="mono chars">{{ format(entry.text.length) }} chars</span>
+        </div>
+        <div class="preview">
+          {{
+            entry.text.length > previewChars ? entry.text.slice(0, previewChars) + '…' : entry.text
+          }}
+        </div>
+        <app-json-block label="raw content" [value]="entry.raw" />
+      </li>
+    }
+  </ol>
+} @else {
+  <app-empty-state>
+    No request yet. Send a message to Steve and this tab will show the exact context the model
+    received.
+  </app-empty-state>
+}

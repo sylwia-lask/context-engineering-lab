@@ -1,0 +1,119 @@
+@let m = store.metrics();
+
+<h3 class="label">Cumulative across all requests</h3>
+<div class="grid">
+  <div class="card">
+    <span class="label">Conversation turns</span><b class="mono">{{ count(m.turns) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">LLM requests</span><b class="mono">{{ count(m.requests) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Input tokens</span><b class="mono">{{ count(m.inputTokens) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Cached tokens</span><b class="mono">{{ count(m.cachedTokens) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Output tokens</span><b class="mono">{{ count(m.outputTokens) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Thinking tokens</span><b class="mono">{{ count(m.thinkingTokens) }}</b>
+  </div>
+  <div class="card total">
+    <span class="label">Total tokens</span><b class="mono">{{ count(m.totalTokens) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Avg request latency</span
+    ><b class="mono">{{ latency(m.averageLatencyMs) }}</b>
+  </div>
+</div>
+@if (m.failedRequests > 0) {
+  <p class="warn mono">
+    {{ m.failedRequests }} failed request(s) are listed in the Requests tab and excluded from these
+    totals.
+  </p>
+}
+
+<h3 class="label">Latest request: current context size</h3>
+@if (m.latest; as latest) {
+  <div class="grid">
+    <div class="card context">
+      <span class="label">Context sent (prompt)</span
+      ><b class="mono">{{ count(latest.usage?.promptTokens) }}</b>
+    </div>
+    <div class="card">
+      <span class="label">Cached</span><b class="mono">{{ count(latest.usage?.cachedTokens) }}</b>
+    </div>
+    <div class="card">
+      <span class="label">Output</span
+      ><b class="mono">{{ count(latest.usage?.candidatesTokens) }}</b>
+    </div>
+    <div class="card">
+      <span class="label">Thinking</span
+      ><b class="mono">{{ count(latest.usage?.thoughtsTokens) }}</b>
+    </div>
+    <div class="card">
+      <span class="label">Total</span><b class="mono">{{ count(latest.usage?.totalTokens) }}</b>
+    </div>
+    <div class="card">
+      <span class="label">Latency</span><b class="mono">{{ latency(latest.latencyMs) }}</b>
+    </div>
+  </div>
+} @else {
+  <app-empty-state>
+    No data yet. Metrics appear after the first request and come from the usage metadata returned by
+    Gemini. Nothing is estimated.
+  </app-empty-state>
+}
+
+<h3 class="label">Reserved for later</h3>
+<div class="grid">
+  <div class="card reserved">
+    <span class="label">Estimated cost</span><b class="mono">Not available yet</b>
+  </div>
+  <div class="card reserved">
+    <span class="label">Accuracy</span><b class="mono">Not available yet</b>
+  </div>
+</div>
+
+@if (store.requests().length > 0) {
+  <h3 class="label">Per request</h3>
+  <div class="table-wrap">
+    <table class="mono">
+      <thead>
+        <tr>
+          <th>Request</th>
+          <th>Prompt</th>
+          <th>Cached</th>
+          <th>Output</th>
+          <th>Thinking</th>
+          <th>Total</th>
+          <th>Latency</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (r of store.requests(); track r.requestId) {
+          <tr [class.failed]="r.status === 'error'">
+            <td>{{ r.requestId }}</td>
+            <td>{{ count(r.usage?.promptTokens) }}</td>
+            <td>{{ count(r.usage?.cachedTokens) }}</td>
+            <td>{{ count(r.usage?.candidatesTokens) }}</td>
+            <td>{{ count(r.usage?.thoughtsTokens) }}</td>
+            <td>{{ count(r.usage?.totalTokens) }}</td>
+            <td>{{ latency(r.latencyMs) }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+}
+
+<ul class="notes">
+  <li>
+    Cumulative input tokens add up the full prompt of every request, so a growing history is paid
+    for again on each turn.
+  </li>
+  <li>Cached tokens are part of input tokens. They are shown separately and never added again.</li>
+  <li>A dash means the API did not report the field. A 0 means it reported zero.</li>
+</ul>

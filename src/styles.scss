@@ -1,0 +1,125 @@
+// Design tokens and shared primitives. Component styles stay small and use these variables.
+:root {
+  --bg: #0b1020;
+  --panel: #111833;
+  --panel-2: #172041;
+  --border: #243055;
+  --border-strong: #34437a;
+  --text: #e8ecf8;
+  --muted: #9aa6c8;
+  --faint: #66739b;
+  --accent: #5eb4ff;
+  --danger: #ff7a8a;
+  --warn: #ffc857;
+  --ok: #4ade9c;
+
+  // One color per kind of context entry. Used everywhere an entry type is shown.
+  --ctx-system: #a78bfa;
+  --ctx-user: #5eb4ff;
+  --ctx-assistant: #4ade9c;
+  --ctx-tool-definition: #ffc857;
+  --ctx-tool-call: #fb923c;
+  --ctx-tool-result: #f472b6;
+  --ctx-summary: #2dd4bf;
+
+  --font-ui:
+    Inter, 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', Consolas, 'Liberation Mono', monospace;
+  --radius: 8px;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.btn {
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+
+  &:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  &.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #04101f;
+    font-weight: 600;
+  }
+  &.danger:hover:not(:disabled) {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+}
+
+.field {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.label {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+pre {
+  margin: 0;
+  font: 12.5px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 6px;
+}

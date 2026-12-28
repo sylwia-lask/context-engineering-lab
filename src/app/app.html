@@ -1,0 +1,8 @@
+<app-header />
+<main>
+  <app-chat-panel />
+  <app-inspector />
+</main>
+@if (store.keyDialogOpen()) {
+  <app-api-key-dialog />
+}

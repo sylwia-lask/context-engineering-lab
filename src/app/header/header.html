@@ -1,0 +1,42 @@
+<header>
+  <div class="brand">
+    <span class="logo mono" aria-hidden="true">&gt;_</span>
+    <div>
+      <h1>Context Engineering Lab</h1>
+      <p>Explore the hidden cost of AI agent memory</p>
+    </div>
+  </div>
+
+  <div class="controls">
+    <label class="model">
+      <span class="label">Model</span>
+      <input
+        class="field mono"
+        list="model-options"
+        [value]="store.model()"
+        (change)="setModel($any($event.target).value)"
+        spellcheck="false"
+        aria-label="Gemini model"
+      />
+      <datalist id="model-options">
+        @for (model of models; track model) {
+          <option [value]="model"></option>
+        }
+      </datalist>
+    </label>
+
+    <button
+      type="button"
+      class="btn key"
+      [class.set]="store.hasApiKey()"
+      (click)="store.keyDialogOpen.set(true)"
+    >
+      <span class="dot"></span>
+      {{ store.hasApiKey() ? 'API key set' : 'Add API key' }}
+    </button>
+
+    <button type="button" class="btn danger" [disabled]="store.busy()" (click)="store.reset()">
+      Reset session
+    </button>
+  </div>
+</header>

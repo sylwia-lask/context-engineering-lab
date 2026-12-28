@@ -1,0 +1,29 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 16px;
+  padding: 16px;
+}
+
+// Narrow screens: stack the panels and let the page scroll.
+@media (max-width: 960px) {
+  :host {
+    height: auto;
+    min-height: 100vh;
+  }
+  main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  app-chat-panel,
+  app-inspector {
+    height: 80vh;
+  }
+}

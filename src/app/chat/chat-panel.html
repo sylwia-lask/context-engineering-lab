@@ -1,0 +1,116 @@
+<section class="panel" aria-label="Conversation with Steve">
+  <div class="panel-head">
+    <h2>Conversation</h2>
+    <span class="label mono">{{ store.sessionId() }}</span>
+  </div>
+
+  <p class="notice">
+    Steve searches a small <strong>fictional</strong> flight database through tools. Flights, prices
+    and times are made up, and nothing is ever booked.
+  </p>
+
+  @if (store.selectedFlight(); as flight) {
+    <div class="selected" aria-live="polite">
+      <span class="label">Selected flight</span>
+      <span class="mono id">{{ flight.id }}</span>
+      <span class="mono">{{ flight.route }}</span>
+      <span class="mono">{{ flight.cabin }}</span>
+      <span class="mono">{{ duration(flight.totalDurationMinutes) }}</span>
+      <span class="mono">{{ flight.price }} {{ flight.currency }}</span>
+    </div>
+  }
+
+  <div class="log" #log aria-live="polite">
+    @if (store.messages().length === 0) {
+      <div class="empty">
+        <div class="avatar big" aria-hidden="true">S</div>
+        <h3>Meet Steve</h3>
+        <p>
+          Steve is a travel agent who started this week. His client changes their mind a lot. Send a
+          message and watch the Context Inspector to see how the context grows.
+        </p>
+        @if (!store.hasApiKey()) {
+          <button type="button" class="btn primary" (click)="store.keyDialogOpen.set(true)">
+            Add your Gemini API key to start
+          </button>
+        }
+      </div>
+    }
+
+    @for (item of store.messages(); track item.id) {
+      @switch (item.kind) {
+        @case ('tool-call') {
+          <div class="tool call">
+            <span class="mono tool-title">? {{ item.name }}</span>
+            <app-json-block label="arguments" [value]="item.data" />
+          </div>
+        }
+        @case ('tool-result') {
+          <div class="tool result">
+            <span class="mono tool-title">? {{ item.name }}</span>
+            <app-json-block label="result" [value]="item.data" />
+          </div>
+        }
+        @default {
+          <div class="msg" [class.user]="item.kind === 'user'">
+            @if (item.kind === 'assistant') {
+              <div class="avatar" aria-hidden="true">S</div>
+            }
+            <div class="bubble">
+              <span class="who">{{ item.kind === 'user' ? 'You' : 'Steve' }}</span>
+              <div class="text">{{ item.text }}</div>
+            </div>
+          </div>
+        }
+      }
+    }
+    @if (store.busy()) {
+      <div class="msg">
+        <div class="avatar" aria-hidden="true">S</div>
+        <div class="bubble thinking"><span class="who">Steve</span> is checking his notes…</div>
+      </div>
+    }
+  </div>
+
+  @if (store.error(); as error) {
+    <div class="error" role="alert">{{ error }}</div>
+  }
+
+  <details class="examples">
+    <summary>Example prompts: The Conference Speaker From Hell</summary>
+    <div class="chips">
+      @for (prompt of prompts; track prompt.title) {
+        <button
+          type="button"
+          class="chip"
+          [title]="prompt.text"
+          (click)="store.draft.set(prompt.text)"
+        >
+          {{ prompt.title }}
+        </button>
+      }
+    </div>
+  </details>
+
+  <form class="composer" (submit)="$event.preventDefault(); store.send()">
+    <textarea
+      class="field"
+      rows="3"
+      [placeholder]="
+        store.hasApiKey() ? 'Tell Steve where you want to go…' : 'Add an API key to chat with Steve'
+      "
+      aria-label="Message to Steve"
+      [value]="store.draft()"
+      [disabled]="store.busy()"
+      (input)="store.draft.set($any($event.target).value)"
+      (keydown)="onKeydown($event)"
+    ></textarea>
+    <button
+      type="submit"
+      class="btn primary"
+      [disabled]="store.busy() || !store.hasApiKey() || !store.draft().trim()"
+    >
+      {{ store.busy() ? 'Sending…' : 'Send' }}
+    </button>
+  </form>
+</section>

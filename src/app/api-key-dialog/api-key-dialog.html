@@ -1,0 +1,57 @@
+<div class="backdrop" (click)="close()">
+  <div
+    class="dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="key-title"
+    (click)="$event.stopPropagation()"
+  >
+    <h2 id="key-title">Gemini API key</h2>
+
+    <form (submit)="$event.preventDefault(); save()">
+      <input
+        class="field mono"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Paste your key here"
+        aria-label="Gemini API key"
+        [value]="input()"
+        (input)="input.set($any($event.target).value)"
+        autofocus
+      />
+      <div class="actions">
+        <button type="submit" class="btn primary" [disabled]="!input().trim()">Use this key</button>
+        <button type="button" class="btn danger" [disabled]="!store.hasApiKey()" (click)="clear()">
+          Clear key
+        </button>
+        <button type="button" class="btn" (click)="close()">Close</button>
+      </div>
+    </form>
+
+    <p class="status" [class.set]="store.hasApiKey()">
+      {{ store.hasApiKey() ? 'A key is loaded in memory.' : 'No key loaded.' }}
+    </p>
+
+    <ul>
+      <li>
+        <strong>Memory only.</strong> The key is never written to localStorage, sessionStorage,
+        IndexedDB, logs, exports or the inspector. Reloading the page forgets it.
+      </li>
+      <li>
+        <strong>Direct to Google.</strong> Requests go from your browser straight to the Gemini API.
+        There is no backend. Using this app can incur API costs on your account.
+      </li>
+      <li>
+        <strong>Browser keys are exposed.</strong> Anyone with access to this browser session, a
+        malicious extension or an XSS bug could read the key. Do not use it on a shared machine.
+      </li>
+      <li>
+        <strong>Use a restricted, disposable key.</strong> Create a dedicated key in
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer"
+          >Google AI Studio</a
+        >, set a spending cap if you can, and delete it after your experiments.
+      </li>
+    </ul>
+  </div>
+</div>

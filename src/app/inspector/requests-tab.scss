@@ -1,0 +1,85 @@
+.turn {
+  margin-bottom: 16px;
+
+  h3 {
+    margin: 0 0 6px;
+  }
+}
+
+.request {
+  margin-bottom: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+
+  &.failed {
+    border-color: var(--danger);
+  }
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  width: 100%;
+  padding: 8px 12px;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.id {
+  color: var(--accent);
+}
+
+.dim {
+  color: var(--muted);
+}
+
+.badge,
+.error {
+  color: var(--danger);
+}
+
+.error {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.details {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+
+  dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 2px 18px;
+    margin: 8px 0;
+    font-size: 12.5px;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+  }
+  app-json-block {
+    align-self: stretch;
+  }
+}
+
+.tools {
+  color: var(--ctx-tool-call);
+}

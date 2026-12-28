@@ -1,0 +1,76 @@
+@for (turn of turns(); track turn.turnId) {
+  <section class="turn">
+    <h3 class="label">Turn {{ turn.turnIndex }}</h3>
+
+    @for (request of turn.requests; track request.requestId) {
+      <article class="request" [class.failed]="request.status === 'error'">
+        <button
+          type="button"
+          class="summary"
+          [attr.aria-expanded]="isOpen(request.requestId)"
+          (click)="toggle(request.requestId)"
+        >
+          <span class="chevron">{{ isOpen(request.requestId) ? '▾' : '▸' }}</span>
+          <span class="mono id">{{ request.requestId }}</span>
+          <span class="mono dim">{{ time(request.timestamp) }}</span>
+          <span class="mono dim">{{ request.model }}</span>
+          <span class="spacer"></span>
+          @if (request.status === 'error') {
+            <span class="mono badge">failed</span>
+          } @else {
+            <span class="mono">in {{ count(request.usage?.promptTokens) }}</span>
+            <span class="mono">out {{ count(request.usage?.candidatesTokens) }}</span>
+            @if (request.toolExecutions.length > 0) {
+              <span class="mono tools">tools {{ request.toolExecutions.length }}</span>
+            }
+          }
+          <span class="mono dim">{{ latency(request.latencyMs) }}</span>
+        </button>
+
+        @if (isOpen(request.requestId)) {
+          <div class="details">
+            @if (request.error; as error) {
+              <p class="error mono">{{ error }}</p>
+            }
+
+            <dl class="mono">
+              <dt>session</dt>
+              <dd>{{ request.sessionId }}</dd>
+              <dt>turn / request</dt>
+              <dd>{{ request.turnId }} / {{ request.requestId }}</dd>
+              <dt>finish reason</dt>
+              <dd>{{ request.finishReason ?? '—' }}</dd>
+              <dt>prompt tokens</dt>
+              <dd>{{ count(request.usage?.promptTokens) }}</dd>
+              <dt>cached tokens</dt>
+              <dd>{{ count(request.usage?.cachedTokens) }}</dd>
+              <dt>output tokens</dt>
+              <dd>{{ count(request.usage?.candidatesTokens) }}</dd>
+              <dt>thinking tokens</dt>
+              <dd>{{ count(request.usage?.thoughtsTokens) }}</dd>
+              <dt>tool-use prompt tokens</dt>
+              <dd>{{ count(request.usage?.toolUsePromptTokens) }}</dd>
+              <dt>total tokens</dt>
+              <dd>{{ count(request.usage?.totalTokens) }}</dd>
+            </dl>
+
+            <button type="button" class="btn" (click)="inspect(request)">
+              Show in Context tab
+            </button>
+
+            <app-json-block label="input: request snapshot" [value]="request.requestSnapshot" />
+            <app-json-block label="output: response snapshot" [value]="request.responseSnapshot" />
+            @if (request.toolExecutions.length > 0) {
+              <app-json-block label="tool calls and results" [value]="request.toolExecutions" />
+            }
+            <app-json-block label="usageMetadata (raw)" [value]="request.rawUsageMetadata" />
+          </div>
+        }
+      </article>
+    }
+  </section>
+} @empty {
+  <app-empty-state>
+    No requests yet. Every call to the Gemini API will be listed here, grouped by conversation turn.
+  </app-empty-state>
+}
