@@ -15,13 +15,14 @@ export class ConversationHistory {
     return this.items.length;
   }
 
-  append(turnId: string, role: 'user' | 'model', content: Content): HistoryEntry {
+  append(turnId: string, role: 'user' | 'model', content: Content, injected = false): HistoryEntry {
     const entry: HistoryEntry = {
       id: `msg-${this.items.length + 1}`,
       turnId,
       role,
       content: structuredClone({ ...content, role }),
       createdAt: new Date().toISOString(),
+      injected,
     };
     this.items.push(entry);
     return entry;

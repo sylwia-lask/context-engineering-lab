@@ -1,0 +1,514 @@
+import { Component, computed, inject } from '@angular/core';
+import { STRATEGY_DEFINITIONS } from '../agent/strategies';
+import type { DatasetProfile } from '../agent/flights/template';
+import { PRICING_PRESETS, type PricingConfig } from '../benchmark/pricing';
+import { REFERENCE_ID, STATELESS_ID } from '../benchmark/types';
+import { SYSTEM_PROMPT_VARIANTS, type SystemPromptVariant } from '../agent/system-prompt';
+import type { ThinkingLevelSetting } from '../agent/types';
+import { SCENARIOS, scenarioById } from '../scenarios';
+import { SCENARIO_LENGTHS, type ScenarioLength } from '../scenarios/types';
+import { BenchmarkStore } from '../state/benchmark.store';
+import { SessionStore } from '../state/session.store';
+import { strategyStyle } from './meta';
+
+const num = (event: Event, fallback = 0) => {
+  const value = Number((event.target as HTMLInputElement).value);
+  return Number.isFinite(value) ? value : fallback;
+};
+
+@Component({
+  selector: 'app-benchmark-setup',
+  template: `
+    <section class="bm-card" aria-label="Benchmark setup">
+      <h2>Setup</h2>
+      <div class="bm-grid">
+        <label class="bm-field">
+          <span class="label">Scenario</span>
+          <select
+            class="field"
+            [value]="draft().scenarioId"
+            (change)="store.update({ scenarioId: val($event) })"
+          >
+            @for (s of scenarios; track s.id) {
+              <option [value]="s.id" [selected]="s.id === draft().scenarioId">{{ s.name }}</option>
+            }
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">Scenario length</span>
+          <select
+            class="field"
+            [value]="draft().length"
+            (change)="store.update({ length: asLength(val($event)) })"
+          >
+            @for (l of lengths; track l) {
+              <option [value]="l" [selected]="l === draft().length">{{ lengthLabel(l) }}</option>
+            }
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">Dataset size (GDN–BCN)</span>
+          <select
+            class="field"
+            [value]="draft().datasetProfile"
+            (change)="store.update({ datasetProfile: asProfile(val($event)) })"
+          >
+            <option value="small">Small: 16 itineraries</option>
+            <option value="medium">Medium: 50 itineraries</option>
+            <option value="large">Large: 150 itineraries</option>
+          </select>
+        </label>
+        <div class="bm-field">
+          <span class="label">Model</span>
+          <span class="mono">{{ session.model() }}</span>
+          <small>Change it in the header.</small>
+        </div>
+      </div>
+      <p class="hint">{{ scenarioHint() }}</p>
+
+      <h3 class="label">Context strategies</h3>
+      <ul class="bm-strategies">
+        @for (d of definitions; track d.id) {
+          <li>
+            <label>
+              <input
+                type="checkbox"
+                [checked]="store.isSelected(d.id)"
+                (change)="store.toggleStrategy(d.id, $any($event.target).checked)"
+              />
+              <i class="swatch" [style.background]="color(d.id)"></i>
+              <strong>{{ d.name }}</strong>
+            </label>
+            <small>{{ d.description }}</small>
+            @if (store.isSelected(d.id)) {
+              <div class="bm-settings">
+                @for (s of d.settings; track s.key) {
+                  <label class="bm-field inline">
+                    <span class="label">{{ s.label }}</span>
+                    <input
+                      class="field mono"
+                      type="number"
+                      [min]="s.min"
+                      [max]="s.max"
+                      [value]="store.settingValue(d.id, s.key, s.default)"
+                      (change)="store.setStrategySetting(d.id, s.key, number($event, s.default))"
+                    />
+                  </label>
+                }
+              </div>
+            }
+          </li>
+        }
+        <li class="reference">
+          <label>
+            <input
+              type="checkbox"
+              [checked]="store.isSelected(reference)"
+              (change)="store.toggleStrategy(reference, $any($event.target).checked)"
+            />
+            <i class="swatch" [style.background]="color(reference)"></i>
+            <strong>Informed reference (fresh context)</strong>
+            <span class="bm-tag">control</span>
+          </label>
+          <small>
+            A new agent per scored turn gets a complete, correct restatement of the current
+            requirements and no history. It shows what the model does when it is told exactly what
+            the traveller needs. It is not a context strategy and is never ranked, and it is not a
+            bound that any strategy must stay below.
+          </small>
+        </li>
+        <li class="reference">
+          <label>
+            <input
+              type="checkbox"
+              [checked]="store.isSelected(stateless)"
+              (change)="store.toggleStrategy(stateless, $any($event.target).checked)"
+            />
+            <i class="swatch" [style.background]="color(stateless)"></i>
+            <strong>Current message only</strong>
+            <span class="bm-tag">control</span>
+          </label>
+          <small>
+            A new agent per scored turn gets the same system prompt and tools, the current user
+            message and its own tool calls, and nothing else: no earlier conversation, no state, no
+            restated requirements. It shows how far a scenario can be solved without memory.
+          </small>
+        </li>
+      </ul>
+
+      <h3 class="label">Experiment</h3>
+      <div class="bm-grid">
+        <label class="bm-field">
+          <span class="label">Repetitions</span>
+          <input
+            class="field mono"
+            type="number"
+            min="1"
+            max="50"
+            [value]="draft().repetitions"
+            (change)="store.update({ repetitions: clamp(number($event, 1), 1, 50) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Strategy order</span>
+          <select
+            class="field"
+            [value]="draft().order"
+            (change)="store.update({ order: asOrder(val($event)) })"
+          >
+            <option value="counterbalanced">Counterbalanced (balanced Latin square)</option>
+            <option value="random">Randomized (seeded)</option>
+            <option value="fixed">Fixed</option>
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">Search result order</span>
+          <select
+            class="field"
+            [value]="draft().searchOrder"
+            (change)="
+              store.update({
+                searchOrder: val($event) === 'original' ? 'original' : 'seeded-shuffle',
+              })
+            "
+          >
+            <option value="seeded-shuffle">Seeded shuffle (one permutation per repetition)</option>
+            <option value="original">Dataset order (answers near the top)</option>
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">System prompt</span>
+          <select
+            class="field"
+            [value]="draft().systemPromptVariant"
+            (change)="store.update({ systemPromptVariant: asVariant(val($event)) })"
+          >
+            @for (v of promptVariants; track v) {
+              <option [value]="v">
+                {{ v === 'default' ? 'Default' : 'Requirement list (experimental, old behaviour)' }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">Randomization seed</span>
+          <input
+            class="field mono"
+            type="number"
+            [value]="draft().seed"
+            (change)="store.update({ seed: Math.trunc(number($event, 1)) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Delay between turns (ms)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            [value]="draft().delayBetweenTurnsMs"
+            (change)="store.update({ delayBetweenTurnsMs: clamp(number($event), 0, 600000) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Delay between runs (ms)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            [value]="draft().delayBetweenRunsMs"
+            (change)="store.update({ delayBetweenRunsMs: clamp(number($event), 0, 600000) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Max total requests</span>
+          <input
+            class="field mono"
+            type="number"
+            min="1"
+            [value]="draft().maxTotalRequests"
+            (change)="
+              store.update({ maxTotalRequests: Math.max(1, Math.trunc(number($event, 1))) })
+            "
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Max total reported tokens (blank = no limit)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="1"
+            [value]="draft().maxTotalTokens ?? ''"
+            (change)="store.update({ maxTotalTokens: optionalNumber($event) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Max estimated spend, USD (blank = no limit)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            step="any"
+            [value]="draft().maxEstimatedUsd ?? ''"
+            (change)="store.update({ maxEstimatedUsd: optionalNumber($event) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Request timeout, seconds (blank = none)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="1"
+            [value]="draft().requestTimeoutMs === null ? '' : draft().requestTimeoutMs! / 1000"
+            (change)="store.update({ requestTimeoutMs: timeoutMs($event) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Model seed (blank = provider default)</span>
+          <input
+            class="field mono"
+            type="number"
+            [value]="draft().generation.seed ?? ''"
+            (change)="setModelSeed($event)"
+          />
+        </label>        <label class="bm-field">
+          <span class="label">Thinking level (blank = provider default)</span>
+          <select class="field" (change)="setThinkingLevel(val($event))">
+            <option value="" [selected]="!draft().generation.thinkingLevel">
+              Provider default
+            </option>
+            @for (l of thinkingLevels; track l) {
+              <option [value]="l" [selected]="draft().generation.thinkingLevel === l">
+                {{ l }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="bm-field">
+          <span class="label">Thinking budget, tokens (blank = default)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="-1"
+            [value]="draft().generation.thinkingBudget ?? ''"
+            (change)="setThinkingBudget($event)"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Context filler, tokens (blank = scenario size)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            [value]="draft().contextTargetTokens ?? ''"
+            (change)="store.update({ contextTargetTokens: optionalNumber($event) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Max requests per turn</span>
+          <input
+            class="field mono"
+            type="number"
+            min="1"
+            max="30"
+            [value]="draft().maxRequestsPerTurn"
+            (change)="store.update({ maxRequestsPerTurn: clamp(number($event, 8), 1, 30) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Retries per turn (API errors)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            max="5"
+            [value]="draft().maxRetriesPerTurn"
+            (change)="store.update({ maxRetriesPerTurn: clamp(number($event), 0, 5) })"
+          />
+        </label>
+        <label class="bm-field">
+          <span class="label">Temperature (blank = default)</span>
+          <input
+            class="field mono"
+            type="number"
+            min="0"
+            max="2"
+            step="0.1"
+            [value]="draft().generation.temperature ?? ''"
+            (change)="setTemperature($event)"
+          />
+        </label>
+      </div>
+
+      <label class="bm-ack">
+        <input
+          type="checkbox"
+          [checked]="draft().keepRequestSnapshots"
+          (change)="store.update({ keepRequestSnapshots: $any($event.target).checked })"
+        />
+        Keep the messages of every request (needed to inspect the exact context and to export them).
+        Messages are stored once and shared, so a long conversation is not copied for every request.
+      </label>
+      <h3 class="label">Cost estimate (optional)</h3>
+      <p class="hint">
+        Estimated from list prices per million tokens. It is not a bill, and free-tier use still has
+        an underlying inference cost.
+      </p>
+      <div class="bm-grid">
+        @for (f of priceFields; track f.key) {
+          <label class="bm-field">
+            <span class="label">{{ f.label }}</span>
+            <input
+              class="field mono"
+              type="number"
+              min="0"
+              step="any"
+              [value]="price(f.key)"
+              (change)="setPrice(f.key, $event)"
+            />
+          </label>
+        }
+      </div>
+      <div class="bm-actions">
+        @if (store.preset(); as preset) {
+          <button type="button" class="btn" (click)="store.setPricing(preset.config)">
+            Use official list prices for {{ preset.model }}
+          </button>
+          <small
+            >Verified {{ preset.verifiedOn }} at {{ preset.sourceUrl }}. {{ preset.note }}</small
+          >
+        } @else {
+          <small>No verified price preset for {{ session.model() }}. Enter prices by hand.</small>
+        }
+        @if (draft().pricing) {
+          <button type="button" class="btn" (click)="store.setPricing(null)">Clear prices</button>
+        }
+      </div>
+    </section>
+  `,
+})
+export class BenchmarkSetup {
+  protected readonly store = inject(BenchmarkStore);
+  protected readonly session = inject(SessionStore);
+  protected readonly draft = this.store.draft;
+  protected readonly scenarios = SCENARIOS;
+  protected readonly lengths = SCENARIO_LENGTHS;
+  protected readonly definitions = STRATEGY_DEFINITIONS;
+  protected readonly reference = REFERENCE_ID;
+  protected readonly stateless = STATELESS_ID;
+  protected readonly promptVariants = SYSTEM_PROMPT_VARIANTS;
+  protected readonly thinkingLevels: readonly ThinkingLevelSetting[] = [
+    'MINIMAL',
+    'LOW',
+    'MEDIUM',
+    'HIGH',
+  ];
+  protected readonly Math = Math;
+  protected readonly number = num;
+  protected readonly color = (id: string) => strategyStyle(id).color;
+  protected readonly priceFields = [
+    { key: 'inputPerMillion', label: 'Uncached input $/1M' },
+    { key: 'cachedInputPerMillion', label: 'Cached input $/1M' },
+    { key: 'outputPerMillion', label: 'Output $/1M (incl. thinking)' },
+  ] as const;
+
+  protected readonly scenarioHint = computed(() => {
+    const scenario = scenarioById(this.draft().scenarioId);
+    const turns = scenario.build(this.draft().length).turns.length;
+    return `${scenario.description} ${scenario.lengthMeaning} This run: ${turns} turn(s) of conversation.`;
+  });
+
+  protected val(event: Event): string {
+    return (event.target as HTMLSelectElement).value;
+  }
+  protected asLength = (v: string) => v as ScenarioLength;
+  protected asProfile = (v: string) => v as DatasetProfile;
+  protected clamp = (v: number, min: number, max: number) =>
+    Math.min(max, Math.max(min, Math.trunc(v)));
+
+  protected lengthLabel(length: ScenarioLength): string {
+    const turns = scenarioById(this.draft().scenarioId).build(length).turns.length;
+    const injected = scenarioById(this.draft().scenarioId).build(length).injectedContext.length;
+    return injected > 0
+      ? `${length}: ${injected} turns of injected context`
+      : `${length}: ${turns} turns`;
+  }
+
+  protected asOrder = (v: string) =>
+    (v === 'random' || v === 'fixed' ? v : 'counterbalanced') as
+      'fixed' | 'random' | 'counterbalanced';
+  protected asVariant = (v: string) => v as SystemPromptVariant;
+
+  /** A number, or null when the field is empty or not a positive number. */
+  protected optionalNumber(event: Event): number | null {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const value = Number(raw);
+    return raw === '' || !Number.isFinite(value) || value <= 0 ? null : value;
+  }
+
+  protected timeoutMs(event: Event): number | null {
+    const seconds = this.optionalNumber(event);
+    return seconds === null ? null : Math.round(seconds * 1000);
+  }
+
+  /** Only a chosen thinking level is sent. Choosing "provider default" removes it from the settings. */
+  protected setThinkingLevel(value: string): void {
+    const { thinkingLevel, ...rest } = this.draft().generation;
+    void thinkingLevel;
+    this.store.update({
+      generation: value ? { ...rest, thinkingLevel: value as ThinkingLevelSetting } : rest,
+    });
+  }
+
+  protected setModelSeed(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const { seed, ...rest } = this.draft().generation;
+    void seed;
+    const value = Number(raw);
+    this.store.update({
+      generation: raw === '' || !Number.isFinite(value) ? rest : { ...rest, seed: Math.trunc(value) },
+    });
+  }
+  protected setThinkingBudget(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const { thinkingBudget, ...rest } = this.draft().generation;
+    void thinkingBudget;
+    const value = Number(raw);
+    this.store.update({
+      generation:
+        raw === '' || !Number.isFinite(value)
+          ? rest
+          : { ...rest, thinkingBudget: Math.trunc(value) },
+    });
+  }
+
+  protected setTemperature(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const value = Number(raw);
+    const { temperature, ...rest } = this.draft().generation;
+    void temperature;
+    this.store.update({
+      generation:
+        raw === '' || !Number.isFinite(value)
+          ? rest
+          : { ...rest, temperature: Math.min(2, Math.max(0, value)) },
+    });
+  }
+
+  protected price(key: keyof PricingConfig): string {
+    const value = this.draft().pricing?.[key];
+    return typeof value === 'number' ? String(value) : '';
+  }
+
+  protected setPrice(key: keyof PricingConfig, event: Event): void {
+    const current: PricingConfig = this.draft().pricing ?? {
+      label: 'Manual prices',
+      inputPerMillion: 0,
+      cachedInputPerMillion: 0,
+      outputPerMillion: 0,
+      thinkingPerMillion: null,
+    };
+    this.store.setPricing({ ...current, label: current.label, [key]: Math.max(0, num(event)) });
+  }
+
+  protected readonly presets = PRICING_PRESETS;
+}

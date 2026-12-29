@@ -12,7 +12,12 @@
     <span class="label">Input tokens</span><b class="mono">{{ count(m.inputTokens) }}</b>
   </div>
   <div class="card">
-    <span class="label">Cached tokens</span><b class="mono">{{ count(m.cachedTokens) }}</b>
+    <span class="label">Cached tokens (reported)</span
+    ><b class="mono">{{ count(m.cachedTokens) }}</b>
+  </div>
+  <div class="card">
+    <span class="label">Reported cached input</span>
+    <b class="mono" [title]="cacheTitle()">{{ ratio(m.reportedCachedRatio) }}</b>
   </div>
   <div class="card">
     <span class="label">Output tokens</span><b class="mono">{{ count(m.outputTokens) }}</b>
@@ -43,7 +48,8 @@
       ><b class="mono">{{ count(latest.usage?.promptTokens) }}</b>
     </div>
     <div class="card">
-      <span class="label">Cached</span><b class="mono">{{ count(latest.usage?.cachedTokens) }}</b>
+      <span class="label">Cached</span
+      ><b class="mono">{{ latest.usage?.cachedTokens ?? 'not reported' }}</b>
     </div>
     <div class="card">
       <span class="label">Output</span
@@ -67,16 +73,19 @@
   </app-empty-state>
 }
 
-<h3 class="label">Reserved for later</h3>
+<h3 class="label">Strategy overhead and accuracy</h3>
 <div class="grid">
-  <div class="card reserved">
-    <span class="label">Estimated cost</span><b class="mono">Not available yet</b>
+  <div class="card">
+    <span class="label">Overhead requests</span><b class="mono">{{ overhead() }}</b>
   </div>
   <div class="card reserved">
-    <span class="label">Accuracy</span><b class="mono">Not available yet</b>
+    <span class="label">Estimated cost and accuracy</span><b class="mono">Benchmark mode</b>
   </div>
 </div>
-
+<p class="warn">
+  Overhead requests (summaries and state extraction) are included in every total above. Accuracy and
+  cost are measured in Benchmark mode.
+</p>
 @if (store.requests().length > 0) {
   <h3 class="label">Per request</h3>
   <div class="table-wrap">

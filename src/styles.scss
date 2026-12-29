@@ -123,3 +123,436 @@ pre {
   background: var(--border-strong);
   border-radius: 6px;
 }
+
+// ---------------------------------------------------------------------------
+// Benchmark mode. Everything here is prefixed "bm-" or is a verdict color.
+// ---------------------------------------------------------------------------
+.bm-page {
+  display: grid;
+  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+  align-items: start;
+}
+.bm-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.bm-card {
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+  h2 {
+    margin: 0 0 10px;
+    font-size: 15px;
+    small {
+      margin-left: 8px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+  }
+  h3 {
+    margin: 16px 0 6px;
+  }
+  ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+}
+.bm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.bm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  &.inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  small {
+    color: var(--faint);
+  }
+}
+.hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.bm-warn {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  color: var(--warn);
+  font-size: 12.5px;
+  background: rgb(255 200 87 / 0.07);
+  border: 1px solid rgb(255 200 87 / 0.35);
+  border-radius: 6px;
+}
+.bm-ack {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 12px 0 8px;
+  font-size: 13px;
+}
+.bm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  small {
+    color: var(--faint);
+    flex-basis: 100%;
+  }
+}
+.bm-strategies {
+  list-style: none;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  li {
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  small {
+    display: block;
+    margin: 4px 0 0 26px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .reference {
+    border-style: dashed;
+  }
+}
+.bm-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0 26px;
+  input {
+    width: 70px;
+  }
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+.bm-tag {
+  margin-left: 6px;
+  padding: 1px 7px;
+  font: 11px var(--font-mono);
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  &.warn {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+}
+.bm-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 12.5px;
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+.bm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+  progress {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+}
+.bm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  th,
+  td {
+    padding: 6px 10px;
+    text-align: right;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  th:first-child,
+  td:first-child {
+    text-align: left;
+  }
+  thead th {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  tbody th {
+    font-weight: 500;
+  }
+  .bm-sep th {
+    text-align: left;
+    padding-top: 14px;
+    color: var(--muted);
+    font-weight: 400;
+    white-space: normal;
+  }
+  .bm-detail > td {
+    padding: 0 0 0 24px;
+    background: var(--bg);
+  }
+  .inner {
+    margin: 4px 0;
+  }
+  .bad {
+    color: var(--warn);
+  }
+}
+.bm-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.bm-err {
+  margin-left: 4px;
+  color: var(--danger);
+}
+.bm-matrix {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 100%;
+  th,
+  td {
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+  tbody th {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  thead th {
+    color: var(--muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+}
+.bm-cell {
+  display: block;
+  width: 100%;
+  min-width: 130px;
+  padding: 4px 8px;
+  text-align: left;
+  font: 12px var(--font-mono);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  &:hover,
+  &.active {
+    border-color: var(--accent);
+  }
+  small {
+    margin-left: 6px;
+    color: var(--muted);
+  }
+}
+.v-correct {
+  border-left-color: var(--ok) !important;
+}
+.v-suboptimal {
+  border-left-color: var(--warn) !important;
+}
+.v-violation {
+  border-left-color: var(--danger) !important;
+}
+.v-missing {
+  border-left-color: #ff9f6b !important;
+}
+.v-invalid {
+  border-left-color: #f472b6 !important;
+}
+.v-error {
+  border-left-color: #a78bfa !important;
+}
+.v-none {
+  border-left-color: var(--faint) !important;
+  color: var(--muted);
+}
+.bm-verdict {
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-left-width: 4px;
+  border-radius: 4px;
+}
+.bm-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.bm-quote {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--bg);
+  border-left: 3px solid var(--ctx-user);
+  border-radius: 4px;
+  white-space: pre-wrap;
+}
+.bm-reps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+.bm-bad {
+  color: var(--danger);
+}
+.bm-pre {
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.bm-entries {
+  list-style: none;
+  padding: 0 !important;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 520px;
+  overflow: auto;
+  li {
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-strong);
+    border-radius: 6px;
+  }
+  .preview {
+    margin: 4px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12.5px;
+  }
+  .dim {
+    margin-left: 8px;
+    color: var(--faint);
+    font-size: 11.5px;
+  }
+  [data-kind='system'] {
+    border-left-color: var(--ctx-system);
+  }
+  [data-kind='user'] {
+    border-left-color: var(--ctx-user);
+  }
+  [data-kind='assistant'] {
+    border-left-color: var(--ctx-assistant);
+  }
+  [data-kind='tool-definition'] {
+    border-left-color: var(--ctx-tool-definition);
+  }
+  [data-kind='tool-call'] {
+    border-left-color: var(--ctx-tool-call);
+  }
+  [data-kind='tool-result'] {
+    border-left-color: var(--ctx-tool-result);
+  }
+}
+.bm-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 14px;
+}
+.table-wrap {
+  overflow-x: auto;
+}
+.tag {
+  font: 11.5px var(--font-mono);
+  color: var(--muted);
+}
+@media (max-width: 1100px) {
+  .bm-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+// Playground: experiment setup bar and derived strategy state (summary or structured state).
+app-chat-panel {
+  .setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    input[type='number'] {
+      width: 72px;
+    }
+    .faint {
+      color: var(--faint);
+      flex-basis: 100%;
+    }
+  }
+  .derived {
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--border);
+    background: rgb(45 212 191 / 0.06);
+    font-size: 12.5px;
+    summary {
+      cursor: pointer;
+      color: var(--ctx-summary);
+    }
+    pre {
+      max-height: 160px;
+      overflow: auto;
+      margin-top: 4px;
+    }
+  }
+  .count {
+    margin-left: 8px;
+    color: var(--ctx-tool-result);
+  }
+}

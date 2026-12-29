@@ -1,6 +1,13 @@
 import type { ToolDeclaration } from '../types';
-import { airportByCode, findAirport } from './airports';
-import { findFlightById, isValidDate, searchFlightDataset, type Flight } from './flights';
+import { AIRPORTS, airportByCode, findAirport } from './airports';
+import { ORIGINAL_ORDER, orderResults, type ResultOrder } from './ordering';
+import {
+  findFlightById,
+  isValidDate,
+  searchFlightDataset,
+  type DatasetProfile,
+  type Flight,
+} from './flights';
 
 /** A compact view of a flight, used in search results and selections. */
 function summarize(flight: Flight) {
@@ -10,6 +17,8 @@ function summarize(flight: Flight) {
     route: [flight.origin, ...flight.layovers.map((l) => l.airport), flight.destination].join(
       ' > ',
     ),
+    originCountry: flight.originCountryCode,
+    destinationCountry: flight.destinationCountryCode,
     departure: flight.departure,
     arrival: flight.arrival,
     totalDurationMinutes: flight.totalDurationMinutes,
@@ -17,19 +26,21 @@ function summarize(flight: Flight) {
     layovers: flight.layovers.map((l) => ({
       airport: l.airport,
       city: city(l.airport),
+      country: l.countryCode,
       durationMinutes: l.durationMinutes,
     })),
     airlines: flight.airlines,
     price: flight.price,
     currency: flight.currency,
     cabin: flight.cabin,
+    baggage: flight.baggage,
   };
 }
 
 function details(flight: Flight) {
   const airport = (code: string) => {
     const a = airportByCode(code);
-    return { code, city: a.city, name: a.name, country: a.country };
+    return { code, city: a.city, name: a.name, country: a.country, countryCode: a.countryCode };
   };
   return {
     ...summarize(flight),
@@ -42,13 +53,12 @@ function details(flight: Flight) {
       arrival: s.arrival,
       durationMinutes: s.durationMinutes,
     })),
-    baggage: flight.baggage,
   };
 }
 
 /** Public, human-readable summary of a flight ID, for the UI. */
-export function describeFlight(flightId: string) {
-  const flight = findFlightById(flightId);
+export function describeFlight(flightId: string, profile: DatasetProfile = 'large') {
+  const flight = findFlightById(flightId, profile);
   return flight ? summarize(flight) : undefined;
 }
 
@@ -57,7 +67,7 @@ const DECLARATIONS: ToolDeclaration[] = [
     name: 'searchFlights',
     description:
       'Searches the flight database for one-way flights between two airports on a date. ' +
-      'Returns every matching itinerary (direct and connecting, economy and business) with times, layovers, price and cabin.',
+      'Returns every matching itinerary (direct and connecting, economy and business) with times, layovers, countries, baggage, price and cabin.',
     parametersJsonSchema: {
       type: 'object',
       properties: {
@@ -83,7 +93,7 @@ const DECLARATIONS: ToolDeclaration[] = [
       properties: {
         flightId: {
           type: 'string',
-          description: 'The flight ID from searchFlights, e.g. "F03-2026-06-12".',
+          description: 'The flight ID, exactly as returned by searchFlights.',
         },
       },
       required: ['flightId'],
@@ -104,13 +114,23 @@ const DECLARATIONS: ToolDeclaration[] = [
   },
 ];
 
+/** Bump when a tool name, description or parameter schema changes. Exports record it with a hash. */
+export const TOOL_DECLARATIONS_VERSION = '2.0.0';
+export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = DECLARATIONS;
+
 /**
  * The local flight tools and the one piece of state they change: the selected flight.
  * Tools never throw. Problems come back as `{ error }` so the model can read and react to them.
+ * The dataset profile is fixed for the lifetime of the tools.
  */
 export class FlightTools {
   readonly declarations: readonly ToolDeclaration[] = DECLARATIONS;
   private selected: string | null = null;
+
+  constructor(
+    readonly profile: DatasetProfile = 'small',
+    readonly order: ResultOrder = ORIGINAL_ORDER,
+  ) {}
 
   /** The ID of the selected flight, or null. A deterministic result that tests can check. */
   get selectedFlightId(): string | null {
@@ -133,11 +153,11 @@ export class FlightTools {
       case 'searchFlights':
         return this.search(input);
       case 'getFlightDetails': {
-        const flight = findFlightById(input['flightId']);
+        const flight = findFlightById(input['flightId'], this.profile);
         return flight ? details(flight) : unknownFlight(input['flightId']);
       }
       case 'selectFlight': {
-        const flight = findFlightById(input['flightId']);
+        const flight = findFlightById(input['flightId'], this.profile);
         if (!flight) {
           return unknownFlight(input['flightId']);
         }
@@ -156,22 +176,24 @@ export class FlightTools {
     if (!origin || !destination) {
       return {
         error: `Unknown airport "${String(!origin ? input['origin'] : input['destination'])}".`,
-        knownAirports: ['GDN', 'BCN', 'CDG', 'CRL', 'VIE', 'FRA', 'AMS'],
+        knownAirports: AIRPORTS.map((a) => a.code),
       };
     }
     if (!isValidDate(date)) {
       return { error: 'Invalid date. Use the YYYY-MM-DD format.' };
     }
-    const flights = searchFlightDataset(origin.code, destination.code, date).map(summarize);
+    const flights = orderResults(
+      searchFlightDataset(origin.code, destination.code, date, this.profile),
+      this.order,
+      `${origin.code}>${destination.code}@${date}`,
+    ).map(summarize);
     return {
       origin: origin.code,
       destination: destination.code,
       date,
       count: flights.length,
       flights,
-      ...(flights.length === 0 && {
-        note: 'No flights on this route. The database only covers GDN to BCN.',
-      }),
+      ...(flights.length === 0 && { note: 'No flights found on this route.' }),
     };
   }
 }

@@ -36,6 +36,14 @@ export class RequestsTab {
     }));
   });
 
+  /** Itineraries returned by searchFlights calls in this request. 0 when there were none. */
+  protected itineraries(request: RequestRecord): number {
+    return request.toolExecutions.reduce((sum, execution) => {
+      const count = (execution.result as { count?: unknown } | null)?.count;
+      return execution.name === 'searchFlights' && typeof count === 'number' ? sum + count : sum;
+    }, 0);
+  }
+
   protected isOpen(requestId: string): boolean {
     return this.expanded().has(requestId);
   }

@@ -2,12 +2,13 @@ import { Component, signal } from '@angular/core';
 import { ContextTab } from './context-tab';
 import { MetricsTab } from './metrics-tab';
 import { RequestsTab } from './requests-tab';
+import { StrategyTab } from './strategy-tab';
 
-type TabId = 'context' | 'requests' | 'metrics';
+type TabId = 'context' | 'strategy' | 'requests' | 'metrics';
 
 @Component({
   selector: 'app-inspector',
-  imports: [ContextTab, RequestsTab, MetricsTab],
+  imports: [ContextTab, StrategyTab, RequestsTab, MetricsTab],
   template: `
     <section class="panel" aria-label="Context Inspector">
       <div class="panel-head">
@@ -31,6 +32,9 @@ type TabId = 'context' | 'requests' | 'metrics';
           @case ('context') {
             <app-context-tab />
           }
+          @case ('strategy') {
+            <app-strategy-tab />
+          }
           @case ('requests') {
             <app-requests-tab />
           }
@@ -46,6 +50,7 @@ type TabId = 'context' | 'requests' | 'metrics';
 export class Inspector {
   protected readonly tabs: { id: TabId; label: string }[] = [
     { id: 'context', label: 'Context' },
+    { id: 'strategy', label: 'Strategy' },
     { id: 'requests', label: 'Requests' },
     { id: 'metrics', label: 'Metrics' },
   ];

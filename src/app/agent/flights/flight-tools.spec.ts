@@ -86,7 +86,7 @@ describe('FlightTools', () => {
   it('returns an empty result for a route without flights', () => {
     const result = new FlightTools().execute('searchFlights', {
       origin: 'BCN',
-      destination: 'GDN',
+      destination: 'CDG',
       date: DATE,
     });
     expect(result['count']).toBe(0);

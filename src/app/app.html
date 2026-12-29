@@ -1,8 +1,19 @@
 <app-header />
-<main>
-  <app-chat-panel />
-  <app-inspector />
-</main>
+@if (view.mode() === 'playground') {
+  <main>
+    <app-chat-panel />
+    <app-inspector />
+  </main>
+} @else {
+  <main class="benchmark">
+    <!-- Loaded on first use, which keeps the playground bundle small. -->
+    @defer (on immediate) {
+      <app-benchmark-page />
+    } @placeholder {
+      <p class="hint">Loading the benchmark...</p>
+    }
+  </main>
+}
 @if (store.keyDialogOpen()) {
   <app-api-key-dialog />
 }

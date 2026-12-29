@@ -1,7 +1,10 @@
 <section class="panel" aria-label="Conversation with Steve">
   <div class="panel-head">
     <h2>Conversation</h2>
-    <span class="label mono">{{ store.sessionId() }}</span>
+    <span class="label mono"
+      >{{ activeDefinition().name }} · {{ store.datasetProfile() }} dataset ·
+      {{ store.sessionId() }}</span
+    >
   </div>
 
   <p class="notice">
@@ -9,6 +12,67 @@
     and times are made up, and nothing is ever booked.
   </p>
 
+  <div class="setup" aria-label="Experiment setup">
+    <label>
+      <span class="label">Strategy</span>
+      <select
+        class="field"
+        [value]="store.strategyId()"
+        [disabled]="!store.canReconfigure()"
+        (change)="store.configure({ strategyId: $any($event.target).value })"
+      >
+        @for (d of definitions; track d.id) {
+          <option [value]="d.id" [selected]="d.id === store.strategyId()">{{ d.name }}</option>
+        }
+      </select>
+    </label>
+    @for (s of activeDefinition().settings; track s.key) {
+      <label>
+        <span class="label">{{ s.label }}</span>
+        <input
+          class="field mono"
+          type="number"
+          [min]="s.min"
+          [max]="s.max"
+          [value]="settingValue(s.key, s.default)"
+          [disabled]="!store.canReconfigure()"
+          (change)="setSetting(s.key, $any($event.target).value)"
+        />
+      </label>
+    }
+    <label>
+      <span class="label">Dataset</span>
+      <select
+        class="field"
+        [value]="store.datasetProfile()"
+        [disabled]="!store.canReconfigure()"
+        (change)="store.configure({ datasetProfile: $any($event.target).value })"
+      >
+        <option value="small" [selected]="store.datasetProfile() === 'small'">
+          Small (16 GDN–BCN flights)
+        </option>
+        <option value="medium" [selected]="store.datasetProfile() === 'medium'">Medium (50)</option>
+        <option value="large" [selected]="store.datasetProfile() === 'large'">Large (150)</option>
+      </select>
+    </label>
+    @if (!store.canReconfigure()) {
+      <small class="faint">Reset the session to change the strategy or dataset.</small>
+    }
+  </div>
+  @if (store.strategyState(); as state) {
+    @if (state.summary) {
+      <details class="derived" open>
+        <summary>Current summary (written by the model)</summary>
+        <div class="text">{{ state.summary }}</div>
+      </details>
+    }
+    @if (state.structuredState) {
+      <details class="derived" open>
+        <summary>Current structured state (extracted by the model)</summary>
+        <pre>{{ stateJson(state.structuredState) }}</pre>
+      </details>
+    }
+  }
   @if (store.selectedFlight(); as flight) {
     <div class="selected" aria-live="polite">
       <span class="label">Selected flight</span>
@@ -47,7 +111,15 @@
         }
         @case ('tool-result') {
           <div class="tool result">
-            <span class="mono tool-title">? {{ item.name }}</span>
+            <span class="mono tool-title">
+              ? {{ item.name }}
+              @if (item.count !== null) {
+                <span class="count"
+                  >{{ item.count }}
+                  {{ item.count === 1 ? 'itinerary' : 'itineraries' }} returned</span
+                >
+              }
+            </span>
             <app-json-block label="result" [value]="item.data" />
           </div>
         }

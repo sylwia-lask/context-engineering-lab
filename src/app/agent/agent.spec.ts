@@ -65,7 +65,7 @@ describe('Agent', () => {
   it('records a failed request and rolls the turn back', async () => {
     const agent = makeAgent(fakeClient([new Error('network down')]));
     const outcome = await agent.send('hello');
-    expect(outcome).toEqual({ ok: false, error: 'network down' });
+    expect(outcome).toEqual({ ok: false, error: 'network down', failure: 'api', kind: 'network' });
     expect(agent.history.length).toBe(0);
     expect(agent.requests).toHaveLength(1);
     expect(agent.requests[0].status).toBe('error');

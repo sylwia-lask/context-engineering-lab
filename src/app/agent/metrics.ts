@@ -20,6 +20,12 @@ export interface MetricsSummary {
   readonly inputTokens: number | null;
   /** Sum of cachedContentTokenCount. A subset of inputTokens, never added to it. */
   readonly cachedTokens: number | null;
+  /** Input tokens of requests that carried a cachedContentTokenCount. */
+  readonly inputTokensWithCacheMetadata: number;
+  /** Share of input tokens in requests that carried the cached field. Null without input. */
+  readonly cacheMetadataCoverage: number | null;
+  /** Reported cached tokens / ALL input tokens. Null when no request reported a cached count. */
+  readonly reportedCachedRatio: number | null;
   readonly outputTokens: number | null;
   readonly thinkingTokens: number | null;
   readonly toolUseTokens: number | null;
@@ -35,6 +41,22 @@ function sum(values: readonly (number | null)[]): number | null {
   return reported.length === 0 ? null : reported.reduce((a, b) => a + b, 0);
 }
 
+function cacheFigures(
+  usages: readonly (RequestUsage | null)[],
+  input: number | null,
+  cached: number | null,
+) {
+  const withMeta = usages.reduce(
+    (n, u) => n + (u && u.promptTokens !== null && u.cachedTokens !== null ? u.promptTokens : 0),
+    0,
+  );
+  return {
+    inputTokensWithCacheMetadata: withMeta,
+    cacheMetadataCoverage: input !== null && input > 0 ? withMeta / input : null,
+    reportedCachedRatio: input !== null && input > 0 && cached !== null ? cached / input : null,
+  };
+}
+
 export function aggregateMetrics(records: readonly RequestRecord[]): MetricsSummary {
   const ok = records.filter((record) => record.status === 'ok');
   const usages = ok.map((record) => record.usage);
@@ -48,6 +70,11 @@ export function aggregateMetrics(records: readonly RequestRecord[]): MetricsSumm
     failedRequests: records.length - ok.length,
     inputTokens: field((u) => u.promptTokens),
     cachedTokens: field((u) => u.cachedTokens),
+    ...cacheFigures(
+      usages,
+      field((u) => u.promptTokens),
+      field((u) => u.cachedTokens),
+    ),
     outputTokens: field((u) => u.candidatesTokens),
     thinkingTokens: field((u) => u.thoughtsTokens),
     toolUseTokens: field((u) => u.toolUsePromptTokens),

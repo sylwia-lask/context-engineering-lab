@@ -1,12 +1,13 @@
 import type { ConversationHistory } from './conversation-history';
-import type { Content } from './types';
+import type { Content, HistoryEntry } from './types';
 
 /**
- * Builds the effective context: the contents that are actually sent to the model.
- *
- * Phase 1 uses the simplest strategy, full history. The result is a deep copy,
- * so any future strategy can drop or rewrite entries without touching the history.
+ * Builds the context of the full-history strategy: every recorded message, unchanged.
+ * The result is a deep copy, so strategies can drop or rewrite entries without touching the history.
  */
-export function buildContext(history: ConversationHistory): Content[] {
-  return history.entries.map((entry) => structuredClone(entry.content));
+export function buildContext(source: ConversationHistory | readonly HistoryEntry[]): Content[] {
+  const entries: readonly HistoryEntry[] = Array.isArray(source)
+    ? source
+    : (source as ConversationHistory).entries;
+  return entries.map((entry) => structuredClone(entry.content));
 }

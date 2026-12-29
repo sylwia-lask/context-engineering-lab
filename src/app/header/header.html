@@ -7,6 +7,24 @@
     </div>
   </div>
 
+  <nav class="modes" aria-label="Mode">
+    <button
+      type="button"
+      [class.active]="view.mode() === 'playground'"
+      [attr.aria-current]="view.mode() === 'playground' ? 'page' : null"
+      (click)="view.mode.set('playground')"
+    >
+      Playground
+    </button>
+    <button
+      type="button"
+      [class.active]="view.mode() === 'benchmark'"
+      [attr.aria-current]="view.mode() === 'benchmark' ? 'page' : null"
+      (click)="view.mode.set('benchmark')"
+    >
+      Benchmark
+    </button>
+  </nav>
   <div class="controls">
     <label class="model">
       <span class="label">Model</span>
@@ -35,8 +53,10 @@
       {{ store.hasApiKey() ? 'API key set' : 'Add API key' }}
     </button>
 
-    <button type="button" class="btn danger" [disabled]="store.busy()" (click)="store.reset()">
-      Reset session
-    </button>
+    @if (view.mode() === 'playground') {
+      <button type="button" class="btn danger" [disabled]="store.busy()" (click)="store.reset()">
+        Reset session
+      </button>
+    }
   </div>
 </header>

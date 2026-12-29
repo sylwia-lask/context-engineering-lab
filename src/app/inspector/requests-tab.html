@@ -14,6 +14,12 @@
           <span class="mono id">{{ request.requestId }}</span>
           <span class="mono dim">{{ time(request.timestamp) }}</span>
           <span class="mono dim">{{ request.model }}</span>
+          @if (request.purpose !== 'main') {
+            <span class="mono overhead"
+              >{{ request.purpose === 'summarization' ? 'summary' : 'state extraction' }} (strategy
+              overhead)</span
+            >
+          }
           <span class="spacer"></span>
           @if (request.status === 'error') {
             <span class="mono badge">failed</span>
@@ -22,6 +28,9 @@
             <span class="mono">out {{ count(request.usage?.candidatesTokens) }}</span>
             @if (request.toolExecutions.length > 0) {
               <span class="mono tools">tools {{ request.toolExecutions.length }}</span>
+            }
+            @if (itineraries(request); as n) {
+              <span class="mono tools">{{ n }} itineraries returned</span>
             }
           }
           <span class="mono dim">{{ latency(request.latencyMs) }}</span>
@@ -36,6 +45,8 @@
             <dl class="mono">
               <dt>session</dt>
               <dd>{{ request.sessionId }}</dd>
+              <dt>purpose / strategy</dt>
+              <dd>{{ request.purpose }} / {{ request.strategyId }}</dd>
               <dt>turn / request</dt>
               <dd>{{ request.turnId }} / {{ request.requestId }}</dd>
               <dt>finish reason</dt>
@@ -43,7 +54,7 @@
               <dt>prompt tokens</dt>
               <dd>{{ count(request.usage?.promptTokens) }}</dd>
               <dt>cached tokens</dt>
-              <dd>{{ count(request.usage?.cachedTokens) }}</dd>
+              <dd>{{ request.usage?.cachedTokens ?? 'not reported' }}</dd>
               <dt>output tokens</dt>
               <dd>{{ count(request.usage?.candidatesTokens) }}</dd>
               <dt>thinking tokens</dt>

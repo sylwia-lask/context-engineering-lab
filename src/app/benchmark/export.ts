@@ -1,0 +1,601 @@
+import { sanitizeSnapshot } from '../agent/sanitize';
+import type { Content, RequestRecord } from '../agent/types';
+import { APP_VERSION, EXPORT_SCHEMA_VERSION } from '../shared/version';
+import { summarizeStrategies, type StrategySummary } from './aggregate';
+import type { BenchmarkResult, RunRecord, TurnResult } from './types';
+import type { UsageTotals } from './usage-totals';
+
+/**
+ * Three levels of export, so a small question never needs the large file:
+ *
+ *  1. Summary (JSON + strategy CSV): configuration, provenance, per-condition reliability and results.
+ *  2. Detailed (JSON + run CSV + turn CSV): every run and every turn with verdicts and diagnostics.
+ *  3. Diagnostic (NDJSON): every request, optionally with the exact messages that were sent.
+ *
+ * The diagnostic export is a stream of one JSON object per line, written in pieces and never as one
+ * string. Messages are stored once per run (`type: "content"`) and each request lists the IDs of the
+ * messages it sent, so the file grows linearly with the conversation instead of quadratically.
+ */
+
+export interface ExportOptions {
+  /** Extra secrets to redact, such as the loaded API key. */
+  readonly secrets?: readonly string[];
+  /** Diagnostic export only: include the exact messages and raw responses of every request. */
+  readonly includeSnapshots?: boolean;
+}
+
+/** Keys that could carry credentials. They are removed wherever they appear. */
+const CREDENTIAL_KEY =
+  /^(api[-_]?key|x-goog-api-key|authorization|proxy-authorization|credentials?|secret|password|bearer|cookie)$/i;
+
+function dropCredentials(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(dropCredentials);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !CREDENTIAL_KEY.test(key))
+        .map(([key, v]) => [key, dropCredentials(v)]),
+    );
+  }
+  return value;
+}
+
+/**
+ * Removes credential-like keys and redacts key-shaped strings and the given secrets.
+ * `keepKeys` is for message content and tool results, which are data: a field that happens to be
+ * called "password" in a tool result is not a credential of this app and must not disappear from the
+ * record. Key-shaped strings and the loaded key are still redacted there, by value.
+ */
+function clean(value: unknown, options: ExportOptions, keepKeys = false): unknown {
+  return sanitizeSnapshot(keepKeys ? value : dropCredentials(value), options.secrets ?? []);
+}
+
+function header(result: BenchmarkResult, kind: string, options: ExportOptions) {
+  return {
+    format: 'context-engineering-lab-benchmark',
+    kind,
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    appVersion: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    includesRequestSnapshots: kind === 'diagnostic' ? (options.includeSnapshots ?? false) : false,
+    status: result.status,
+    startedAt: result.startedAt,
+    finishedAt: result.finishedAt,
+    config: result.config,
+    provenance: result.provenance,
+    versions: result.versions,
+    executionOrder: result.executionOrder,
+    orderBalance: result.orderBalance,
+    spend: result.spend,
+    cancellation: result.cancellation,
+    totalRequestsMade: result.totalRequestsMade,
+    notes: result.notes,
+  };
+}
+
+function summarizeResult(result: unknown) {
+  const r = (result ?? {}) as Record<string, unknown>;
+  return {
+    ...(typeof r['count'] === 'number' && { count: r['count'] }),
+    ...(r['selected'] === true && { selectedFlightId: (r['flight'] as { id?: string })?.id }),
+    ...(typeof r['error'] === 'string' && { error: r['error'] }),
+  };
+}
+
+const runHeader = ({ turns, requests, ...rest }: RunRecord) => rest;
+
+function strategyBrief(s: StrategySummary) {
+  return {
+    strategyId: s.strategyId,
+    strategyName: s.strategyName,
+    condition: s.condition,
+    isReference: s.isReference,
+    reliability: s.reliability,
+    completeRuns: s.completedRuns,
+    incompleteRuns: s.incompleteRuns,
+    accuracyOfCompleteRuns: s.accuracy,
+    inputTokens: s.inputTokens,
+    outputTokens: s.outputTokens,
+    totalTokens: s.totalTokens,
+    requests: s.requests,
+    latencyMs: s.latencyMs,
+    costUsd: s.costUsd,
+    costPerCorrectPooledUsd: s.costPerCorrectPooledUsd,
+    tokensPerCorrectPooled: s.tokensPerCorrectPooled,
+    totalsOfCompleteRuns: s.totals,
+    totalsOfAllRuns: s.totalsAllRuns,
+  };
+}
+
+/** Level 1. Small and easy to consume. */
+export function exportSummaryJson(result: BenchmarkResult, options: ExportOptions = {}): string {
+  const body = {
+    ...header(result, 'summary', options),
+    strategies: summarizeStrategies(result).map(strategyBrief),
+    runs: result.runs.map(runHeader),
+  };
+  return JSON.stringify(clean(body, options), null, 2);
+}
+
+/** Level 2. Every run with every turn, verdict and diagnostic. No individual requests. */
+export function exportDetailedJson(result: BenchmarkResult, options: ExportOptions = {}): string {
+  const body = {
+    ...header(result, 'detailed', options),
+    runs: result.runs.map(({ requests, ...run }) => ({
+      ...run,
+      requestIds: requests.map((r) => r.requestId),
+    })),
+  };
+  return JSON.stringify(clean(body, options), null, 2);
+}
+
+/** Splits `text` lines into a list of strings, one per line, each ending with a newline. */
+const line = (value: unknown, options: ExportOptions, keepKeys = false): string =>
+  `${JSON.stringify(clean(value, options, keepKeys))}\n`;
+
+function exportRequest(
+  record: RequestRecord,
+  includeSnapshots: boolean,
+  ids: Map<Content, number>,
+) {
+  const { requestSnapshot, responseSnapshot, toolExecutions, ...rest } = record;
+  return {
+    ...rest,
+    toolExecutions: includeSnapshots
+      ? toolExecutions
+      : toolExecutions.map((e) => ({
+          name: e.name,
+          args: e.args,
+          resultSummary: summarizeResult(e.result),
+        })),
+    ...(includeSnapshots && {
+      requestSnapshot: {
+        model: requestSnapshot.model,
+        config: requestSnapshot.config,
+        contentIds: requestSnapshot.contents.map((c) => ids.get(c as Content)),
+      },
+      responseSnapshot,
+    }),
+  };
+}
+
+/**
+ * Level 3. Returns the file as a list of lines. Join them into a Blob, never into one string:
+ * `new Blob(exportDiagnosticNdjson(result))`.
+ */
+export function exportDiagnosticNdjson(
+  result: BenchmarkResult,
+  options: ExportOptions = {},
+): string[] {
+  const includeSnapshots = options.includeSnapshots ?? false;
+  const lines: string[] = [line(header(result, 'diagnostic', options), options)];
+  for (const run of result.runs) {
+    lines.push(line({ type: 'run', ...runHeader(run) }, options));
+    for (const turn of run.turns) {
+      lines.push(line({ type: 'turn', runId: run.runId, ...turn }, options));
+    }
+    const ids = new Map<Content, number>();
+    for (const record of run.requests) {
+      if (includeSnapshots) {
+        for (const content of record.requestSnapshot.contents) {
+          if (!ids.has(content as Content)) {
+            ids.set(content as Content, ids.size + 1);
+            lines.push(
+              line({ type: 'content', runId: run.runId, id: ids.size, content }, options, true),
+            );
+          }
+        }
+      }
+      // Metadata loses credential-like keys. The data parts (tool results, raw response) keep their
+      // keys and are only redacted by value.
+      const { toolExecutions, responseSnapshot, ...metadata } = exportRequest(
+        record,
+        includeSnapshots,
+        ids,
+      ) as ReturnType<typeof exportRequest> & { responseSnapshot?: unknown };
+      lines.push(
+        `${JSON.stringify({
+          type: 'request',
+          runId: run.runId,
+          ...(clean(metadata, options) as object),
+          toolExecutions: clean(toolExecutions, options, true),
+          ...(responseSnapshot !== undefined && {
+            responseSnapshot: clean(responseSnapshot, options, true),
+          }),
+        })}\n`,
+      );
+    }
+  }
+  return lines;
+}
+
+/** Spreadsheet programs run text that starts with one of these characters as a formula. */
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+function cell(value: unknown): string {
+  if (value === null || value === undefined) {
+    return ''; // absent stays empty, so it is never confused with 0
+  }
+  let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  if (typeof value !== 'number' && typeof value !== 'boolean' && FORMULA_START.test(text)) {
+    text = `'${text}`; // a leading apostrophe makes spreadsheets show it as text
+  }
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csv(header: readonly string[], rows: readonly (readonly unknown[])[]): string {
+  return [header.join(','), ...rows.map((row) => row.map(cell).join(','))].join('\n') + '\n';
+}
+
+const TOTAL_HEADER = [
+  'requests',
+  'main_requests',
+  'summarization_requests',
+  'state_extraction_requests',
+  'failed_requests',
+  'tool_calls',
+  'search_flights_calls',
+  'input_tokens',
+  'reported_cached_tokens',
+  'input_tokens_with_cache_metadata',
+  'input_tokens_without_cache_metadata',
+  'cache_metadata_coverage',
+  'reported_cached_input_ratio',
+  'conditional_cached_ratio',
+  'confirmed_uncached_input_tokens',
+  'estimated_uncached_input_tokens_missing_as_zero',
+  'output_tokens',
+  'thinking_tokens',
+  'tool_use_prompt_tokens',
+  'total_tokens',
+  'cumulative_latency_ms',
+  'latest_prompt_tokens',
+  'max_prompt_tokens',
+  'usage_incomplete',
+  'incomplete_usage_requests',
+  'estimated_cost_usd',
+  'assumed_cost_usd',
+  'cost_complete',
+];
+
+function totalCells(t: UsageTotals): unknown[] {
+  return [
+    t.requests,
+    t.requestsByPurpose.main,
+    t.requestsByPurpose.summarization,
+    t.requestsByPurpose['state-extraction'],
+    t.failedRequests,
+    t.toolCalls,
+    t.searchFlightsCalls,
+    t.inputTokens,
+    t.cachedTokens,
+    t.inputTokensWithCacheMetadata,
+    t.inputTokensWithoutCacheMetadata,
+    t.cacheMetadataCoverage,
+    t.reportedCachedRatio,
+    t.conditionalCachedRatio,
+    t.confirmedUncachedInputTokens,
+    t.estimatedUncachedInputTokens,
+    t.outputTokens,
+    t.thinkingTokens,
+    t.toolUseTokens,
+    t.totalTokens,
+    Math.round(t.cumulativeLatencyMs),
+    t.latestPromptTokens,
+    t.maxPromptTokens,
+    t.usageIncomplete,
+    t.incompleteUsageRequests,
+    t.cost.usd,
+    t.cost.assumedUsd,
+    t.cost.complete,
+  ];
+}
+
+function context(result: BenchmarkResult) {
+  const c = result.config;
+  const p = result.provenance;
+  return {
+    header: [
+      'app_version',
+      'export_schema_version',
+      'model',
+      'dataset_version',
+      'dataset_seed',
+      'dataset_fingerprint',
+      'dataset_profile',
+      'scenario_id',
+      'scenario_version',
+      'scenario_length',
+      'order_policy',
+      'randomization_seed',
+      'order_balanced',
+      'search_order_policy',
+      'system_prompt_variant',
+      'system_prompt_version',
+      'system_prompt_hash',
+      'tool_declarations_hash',
+      'generation_settings_configured',
+      'pricing_config',
+      'cache_interpretation',
+    ],
+    cells: [
+      p.appVersion,
+      p.exportSchemaVersion,
+      c.model,
+      result.versions.datasetVersion,
+      result.versions.datasetSeed,
+      result.versions.datasetFingerprint,
+      c.datasetProfile,
+      c.scenarioId,
+      result.versions.scenarioVersion,
+      c.length,
+      c.order,
+      c.seed,
+      result.orderBalance.balanced,
+      c.searchOrder,
+      p.systemPrompt.variant,
+      p.systemPrompt.version,
+      p.systemPrompt.hash,
+      p.toolDeclarations.hash,
+      c.generation,
+      c.pricing,
+      'reported-cached-over-all-input-v1',
+    ] as unknown[],
+  };
+}
+
+/** One row per run, with the full configuration, so a run can be analysed on its own. */
+export function exportRunsCsv(result: BenchmarkResult): string {
+  const ctx = context(result);
+  const header = [
+    'run_id',
+    'execution_position',
+    'repetition',
+    'position_in_repetition',
+    'strategy_id',
+    'strategy_name',
+    'condition',
+    'is_control',
+    'strategy_settings',
+    ...ctx.header,
+    'search_order_seed',
+    'status',
+    'complete',
+    'failure_kind',
+    'started_at',
+    'ended_at',
+    'planned_decisions',
+    'attempted_decisions',
+    'evaluated_decisions',
+    'correct_decisions',
+    'incorrect_decisions',
+    'unavailable_decisions',
+    'infrastructure_errors',
+    'model_failures',
+    'cancelled_decisions',
+    'decision_accuracy',
+    'completion_rate',
+    'end_to_end_success',
+    'end_to_end_ms',
+    'tokens_per_correct_decision',
+    'cost_per_correct_decision_usd',
+    'retries',
+    'error',
+    ...TOTAL_HEADER,
+  ];
+  const rows = result.runs.map((r) => [
+    r.runId,
+    r.runIndex,
+    r.repetition,
+    r.positionInRepetition,
+    r.strategyId,
+    r.strategyName,
+    r.condition,
+    r.isReference,
+    r.strategySettings,
+    ...ctx.cells,
+    r.searchOrder.seed,
+    r.status,
+    r.metrics.complete,
+    r.failureKind,
+    r.startedAt,
+    r.endedAt,
+    r.metrics.plannedDecisions,
+    r.metrics.attemptedDecisions,
+    r.metrics.evaluatedDecisions,
+    r.metrics.correctDecisions,
+    r.metrics.incorrectDecisions,
+    r.metrics.unavailableDecisions,
+    r.metrics.infrastructureErrors,
+    r.metrics.modelFailures,
+    r.metrics.cancelledDecisions,
+    r.metrics.decisionAccuracy,
+    r.metrics.completionRate,
+    r.metrics.endToEndSuccess,
+    Math.round(r.metrics.endToEndMs),
+    r.metrics.tokensPerCorrectDecision,
+    r.metrics.costPerCorrectDecisionUsd,
+    r.retries.length,
+    r.error,
+    ...totalCells(r.metrics),
+  ]);
+  return csv(header, rows);
+}
+
+/** One row per turn of every run. */
+export function exportTurnsCsv(result: BenchmarkResult): string {
+  const header = [
+    'run_id',
+    'repetition',
+    'strategy_id',
+    'condition',
+    'turn_index',
+    'turn_id',
+    'label',
+    'scored',
+    'memory_dependent',
+    'status',
+    'attempts',
+    'failure',
+    'failure_kind',
+    'verdict',
+    'passed',
+    'selected_flight_id',
+    'expected_flight_ids',
+    'selection_made_this_turn',
+    'selected_flight_exists',
+    'hard_constraints_satisfied',
+    'objective_satisfied',
+    'violated_constraints',
+    'selection_attempts',
+    'selection_rejected',
+    'selection_no_call',
+    'selection_multiple',
+    'selection_replaced_within_turn',
+    'selection_repeated_same_within_turn',
+    'selection_replaced_prior',
+    'selection_repeated_prior',
+    'selection_final_not_retrieved',
+    'claim_classification',
+    'claimed_flight_ids',
+    'claim_excerpt',
+    'context_tokens_at_start',
+    'state_mismatch_fields',
+    'duration_ms',
+    'error',
+    ...TOTAL_HEADER,
+  ];
+  const rows = result.runs.flatMap((run) =>
+    run.turns.map((t: TurnResult) => [
+      run.runId,
+      run.repetition,
+      run.strategyId,
+      run.condition,
+      t.index + 1,
+      t.turnId,
+      t.label,
+      t.scored,
+      t.memoryDependent,
+      t.status,
+      t.attempts,
+      t.failure,
+      t.failureKind,
+      t.evaluation?.verdict,
+      t.evaluation?.passed,
+      t.evaluation?.selectedFlightId,
+      t.evaluation?.expectedFlightIds.join(';'),
+      t.evaluation?.selectionMadeThisTurn,
+      t.evaluation?.selectedFlightExists,
+      t.evaluation?.hardConstraintsSatisfied,
+      t.evaluation?.objectiveSatisfied,
+      t.evaluation?.violatedConstraints.join(';'),
+      t.selectionDiagnostics?.attempts,
+      t.selectionDiagnostics?.rejectedSelections,
+      t.selectionDiagnostics?.noSelectionCall,
+      t.selectionDiagnostics?.multipleSelections,
+      t.selectionDiagnostics?.replacedWithinTurn,
+      t.selectionDiagnostics?.repeatedSameWithinTurn,
+      t.selectionDiagnostics?.replacedPriorSelection,
+      t.selectionDiagnostics?.repeatedPriorSelection,
+      t.selectionDiagnostics?.finalSelectionNotRetrieved,
+      t.claim?.classification,
+      t.claim?.claimedFlightIds.join(';'),
+      t.claim?.excerpt,
+      t.contextTokensAtStart,
+      t.stateMismatches?.map((m) => m.field).join(';'),
+      Math.round(t.durationMs),
+      t.error,
+      ...totalCells(t.metrics),
+    ]),
+  );
+  return csv(header, rows);
+}
+
+/** One row per condition. Ranking figures use complete runs only. Reliability uses every run. */
+export function exportStrategiesCsv(result: BenchmarkResult): string {
+  const header = [
+    'strategy_id',
+    'strategy_name',
+    'condition',
+    'is_control',
+    'runs',
+    'complete_runs',
+    'incomplete_runs',
+    'planned_decisions_all_runs',
+    'evaluated_decisions_all_runs',
+    'correct_decisions_all_runs',
+    'completion_rate_all_runs',
+    'end_to_end_success_all_runs',
+    'decision_accuracy_all_runs',
+    'turn_failure_kinds',
+    'request_failure_kinds',
+    'retries',
+    'n_complete_runs',
+    'decision_accuracy_complete_mean',
+    'decision_accuracy_complete_sd',
+    'input_tokens_complete_mean',
+    'input_tokens_complete_sd',
+    'output_tokens_complete_mean',
+    'total_tokens_complete_mean',
+    'total_tokens_complete_sd',
+    'requests_complete_mean',
+    'tool_calls_complete_mean',
+    'latency_ms_complete_mean',
+    'latency_ms_complete_sd',
+    'reported_cached_input_ratio_complete',
+    'cache_metadata_coverage_complete',
+    'conditional_cached_ratio_complete',
+    'reported_cached_input_ratio_all_runs',
+    'cost_usd_complete_mean',
+    'cost_per_correct_pooled_usd',
+    'tokens_per_correct_pooled',
+    'total_tokens_all_runs',
+    'estimated_cost_all_runs_usd',
+    'cost_complete_all_runs',
+    'usage_incomplete',
+  ];
+  const rows = summarizeStrategies(result).map((s) => [
+    s.strategyId,
+    s.strategyName,
+    s.condition,
+    s.isReference,
+    s.runs.length,
+    s.completedRuns,
+    s.incompleteRuns,
+    s.reliability.plannedDecisions,
+    s.reliability.evaluatedDecisions,
+    s.reliability.correctDecisions,
+    s.reliability.completionRate,
+    s.reliability.endToEndSuccess,
+    s.reliability.decisionAccuracy,
+    s.reliability.turnFailureKinds,
+    s.reliability.requestFailureKinds,
+    s.reliability.retries,
+    s.accuracy.n,
+    s.accuracy.mean,
+    s.accuracy.sd,
+    s.inputTokens.mean,
+    s.inputTokens.sd,
+    s.outputTokens.mean,
+    s.totalTokens.mean,
+    s.totalTokens.sd,
+    s.requests.mean,
+    s.toolCalls.mean,
+    s.latencyMs.mean,
+    s.latencyMs.sd,
+    s.totals.reportedCachedRatio,
+    s.totals.cacheMetadataCoverage,
+    s.totals.conditionalCachedRatio,
+    s.totalsAllRuns.reportedCachedRatio,
+    s.costUsd.mean,
+    s.costPerCorrectPooledUsd,
+    s.tokensPerCorrectPooled,
+    s.totalsAllRuns.totalTokens,
+    s.totalsAllRuns.cost.usd,
+    s.totalsAllRuns.cost.complete,
+    s.usageIncomplete,
+  ]);
+  return csv(header, rows);
+}

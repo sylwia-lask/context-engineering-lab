@@ -69,3 +69,23 @@ header {
 .key.set .dot {
   background: var(--ok);
 }
+
+.modes {
+  display: flex;
+  gap: 4px;
+  button {
+    padding: 6px 16px;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    cursor: pointer;
+    &:hover {
+      color: var(--text);
+    }
+    &.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+  }
+}

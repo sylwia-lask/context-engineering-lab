@@ -13,6 +13,12 @@ main {
   padding: 16px;
 }
 
+main.benchmark {
+  display: block;
+  overflow-y: auto;
+  padding: 0;
+}
+
 // Narrow screens: stack the panels and let the page scroll.
 @media (max-width: 960px) {
   :host {
