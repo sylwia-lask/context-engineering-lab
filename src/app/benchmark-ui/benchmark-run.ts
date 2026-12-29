@@ -100,8 +100,8 @@ import { formatCount } from '../shared/format';
               [value]="p.completedRuns * p.totalTurns + p.turnIndex"
             ></progress>
             <span class="mono">
-              Run {{ p.runIndex }} / {{ p.totalRuns }} · {{ p.strategyId }} · repetition
-              {{ p.repetition }} · turn {{ p.turnIndex }} / {{ p.totalTurns }} ·
+              Run {{ p.runIndex }} / {{ p.totalRuns }} · {{ p.strategyName || p.strategyId }} ·
+              repetition {{ p.repetition }} · turn {{ p.turnIndex }} / {{ p.totalTurns }} ·
               {{ p.completedRuns }} run(s) done · {{ p.requestsMade }} requests sent
             </span>
           </div>

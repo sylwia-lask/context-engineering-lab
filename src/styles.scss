@@ -556,3 +556,42 @@ app-chat-panel {
     color: var(--ctx-tool-result);
   }
 }
+
+// Resource scope selector, expandable result details and the memory inspector (Phase 4).
+.bm-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  legend {
+    padding: 0 6px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+}
+.bm-panel {
+  padding: 8px 14px 14px 0;
+  h3 {
+    margin: 14px 0 6px;
+  }
+  .bm-table th:first-child {
+    white-space: normal;
+  }
+}
+.bm-class {
+  display: inline-block;
+  padding: 1px 8px;
+  font: 12px var(--font-mono);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+}

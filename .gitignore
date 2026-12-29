@@ -42,3 +42,6 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Generated at build time by scripts/build-info.mjs
+/src/app/shared/build-info.generated.ts

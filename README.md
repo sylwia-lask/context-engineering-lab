@@ -30,6 +30,10 @@ npm run build      # production build in dist/context-engineering-lab/browser
 npm test           # unit tests (Vitest). They use a mock model and never call the API.
 ```
 
+`npm start`, `npm run build`, `npm test` and `npm run watch` first run `scripts/build-info.mjs`, which records the git commit, whether the working tree has uncommitted changes, the application version and the installed Google Gen AI SDK version for the exports. It needs no network, does not fail the build when git is missing (a ZIP download, a shallow clone, a static deployment) and writes an ignored file, so it never leaves a tracked change. Missing values are the explicit string `unavailable`. The header shows the version and short revision, for example `v0.4.0 · 1a2b3c4`. Experiments that you publish should come from a **committed** tree (`+dirty` in the header means they would not).
+
+For running experiments (smoke test, retention, interference, controlled context length, the Structured State ablation), see [EXPERIMENTS.md](EXPERIMENTS.md).
+
 The build output is a static site. Host `dist/context-engineering-lab/browser` on any static host. There is no backend.
 
 ## Bring your own key
@@ -67,11 +71,13 @@ All strategies read the same `ConversationHistory`, which is never modified. Eac
 | **B. Sliding window**      | The last N completed turns (default 2) and the whole current turn. Turns are never split, so a call is never separated from its result. Nothing from dropped turns is kept.                                                                                                          | none                       |
 | **C. Tool result pruning** | Every user message and all assistant text of completed turns, but no function call or function response parts. A message that held text and a call keeps its text. The current turn is untouched. There is no hidden cache of old search results.                                    | none                       |
 | **D. Summarization**       | A rolling summary plus the most recent turns. After every 3 completed turns (configurable) the turns outside the 2 most recent (configurable) are folded into the summary. The current turn is never summarized, and the summary is written once per turn.                           | 1 request when it triggers |
-| **E. Structured state**    | A JSON state of the current requirements, the current user message and the current turn's tool calls. A separate schema-constrained request updates the state from the previous state and the latest message. Steve also sees his own previous answer, so "that flight" still has a meaning. | 1 request per turn         |
+| **E. Structured state**    | A JSON state of the current requirements, the current user message and the current turn's tool calls. A separate schema-constrained request updates the state from the previous state and the latest message. By default Steve also sees his own previous answer, so "that flight" still has a meaning (setting `includePreviousAssistantResponse`, see below). | 1 request per turn         |
 
 The state and summary are written by the model, never by the evaluation layer, and are never corrected with ground truth. Strategy state is restored when a turn fails, so a rolled-back turn leaves no trace.
 
 **Structured state is domain specific on purpose.** Its schema has the concepts of a flight search (excluded countries, earliest departure, checked baggage, layover limits). That domain knowledge is part of what the lab measures. The schema and the extraction prompt contain general travel concepts only: no scenario entity, no example answer, no airport or country mapping, and the strategy never sees the expected state. See [METHODOLOGY.md](METHODOLOGY.md#context-strategies).
+
+**Structured state ablation.** The previous answer is a second information channel. The setting `includePreviousAssistantResponse` (default on, the behaviour of earlier versions) turns it off, and the setup offers **Compare both (two conditions)**. The two configurations run as separate conditions of one benchmark, named *Structured state + previous response* and *Structured state only*, with separate runs, rows, chart series and exports (identity `structured-state` and `structured-state#includePreviousAssistantResponse=0`). Everything else is identical: the extraction request, the system prompt, the tools and the evaluation. See [METHODOLOGY.md](METHODOLOGY.md#structured-state-ablation-includepreviousassistantresponse).
 
 ### Control conditions
 
@@ -112,9 +118,11 @@ Every failure has a kind: rate limit, network, timeout, other API error (infrast
 
 ### Results
 
-- **Comparison table** (complete runs only): decision accuracy as mean over runs (with the standard deviation only for two or more runs), input tokens, **reported cached input %** (hover for the metadata coverage), output and thinking tokens, total tokens, requests, tool calls, latency, estimated cost and cost per correct decision (total cost over total correct decisions). Controls are listed apart.
+- **Comparison table** (complete runs only), kept to the primary measures: **decision accuracy** (optimal decisions, mean over runs, with the standard deviation only for two or more runs), **hard constraints satisfied** (raw count and percentage, optimal or not), total tokens, **reported cached input %** (hover for the metadata coverage), model requests, latency and estimated cost. A selector switches the resource columns between the **full conversation**, the **scored turns** and the **unscored turns**. Controls are listed apart and are labelled when they execute fewer turns (they skip the unscored turns on purpose). Restricting the view to scored turns does **not** isolate the cost of decision making: unscored turns still shape the context of later requests.
+- **Details of a condition** (open a row): the resource breakdown for all three views with turn counts, tokens and cost per correct decision (full conversation and scored turns), optimal versus valid-but-suboptimal versus violating decisions, the **violations by constraint** (active, checked, violated, rate), the accuracy by counterfactual memory dependence, and the runs.
+- **Accuracy by memory dependence**: optimal decisions among all evaluated, strongly, weakly and not memory dependent decisions, with raw counts. Even strong dependence does not prove that a correct answer retrieved the memory.
 - **Reliability table** (every run): decision accuracy among judged decisions, **completion** (judged / planned), **end-to-end success** (correct / planned), failure types, retries, tokens and cost of all runs.
-- **Per-turn matrix**: rows are turns, columns are conditions. Each cell has a text label. Click a cell for the prompt, the expected requirements and flights, what Steve selected, violated constraints, selection and claim diagnostics, whether the scenario says the turn needs earlier turns, the measured context size, tokens, the exact context that was sent, and the summary or state.
+- **Per-turn matrix**: rows are turns, columns are conditions. Each cell has a text label. Click a cell for the prompt, the expected requirements and flights, what Steve selected, violated constraints, whether the hard constraints were satisfied, selection and claim diagnostics, whether the scenario says the turn needs earlier turns, its **counterfactual memory class** (strong, weak or independent) with the remembered requirements, their source turns, retention distances, expected optimal flights and the counterfactual optimal flights of every test (evaluator metadata, never sent to the model), the measured context size, tokens, the exact context that was sent, and the summary or state.
 - **Charts** (SVG): input tokens per turn, cumulative tokens, prompt size per request, decision accuracy of complete runs, estimated cost per complete run.
 - **Export**: see [Exports](#exports).
 
@@ -127,7 +135,8 @@ Metrics use only the `usageMetadata` Gemini returns. Nothing is estimated from t
 - Input tokens are `promptTokenCount`, which already includes cached tokens. Cached tokens are never added to it a second time. Thinking tokens are reported apart from output tokens.
 - **Reported cached input %** is the cached tokens the API reported divided by **all** known input tokens. It is not presented as an exact cache hit ratio: a request that omits the field counts as "not reported". **Metadata coverage** (the share of input tokens in requests that carried the field) is shown next to it. The **conditional ratio** (cached over input of requests that carried the field) is only a diagnostic and is exported as such.
 - Latency is the sum of request latencies. Intentional delays and retry back-offs are never included. End-to-end turn time is also recorded.
-- **Tokens per correct decision** and **cost per correct decision** use the total of the complete runs, overhead included.
+- **Tokens per correct decision** and **cost per correct decision** use the total of the complete runs, overhead included. They are reported for the full conversation and for the scored turns only, and are unavailable (never zero) when there is no correct decision or a total is unknown.
+- **Hard Constraint Satisfaction Rate** is the share of evaluated decisions whose final selection meets every mandatory constraint, optimal or not. Decision accuracy is unchanged. See [METHODOLOGY.md](METHODOLOGY.md#hard-constraint-satisfaction-rate-hcsr). They are reported for the full conversation and for the scored turns only, and are unavailable (never zero) when there is no correct decision or a total is unknown.
 
 ### Cost estimates
 
@@ -150,6 +159,8 @@ It does **not** test retention well: most messages restate every active requirem
 ### Steve, I Already Told You That (1.0.0)
 
 A scenario for **retention**. The traveller states "I absolutely refuse to leave before 9 AM, and I always travel with checked luggage" in the first message and never repeats it. Later turns add a Paris lunch, upgrade to business, revoke the lunch, return to economy, add a temporary deadline and revoke it, change destination (Amsterdam, Stockholm, Oslo, Rome, Zurich and back), add and revoke an airline rule, update the 9 AM rule to 8 AM, revoke and restore the luggage, add distractions, and state a tolerance ("long layovers don't bother me") that must not become a requirement. Short, medium and long use 5, 15 and 30 turns.
+
+Each scored decision is also classified by **counterfactual tests** as **strong** (forgetting a remembered requirement gives an optimal set that does not overlap the real one), **weak** (the sets overlap, so the same flight can be right either way) or **independent**. On the reference (small) dataset the long scenario has 18 strong, 2 weak and 1 independent decisions, and on the medium and large datasets all 21 are strong. See [METHODOLOGY.md](METHODOLOGY.md#strong-weak-and-independent-memory-dependence-counterfactual-classification).
 
 At least 70% of the scored decisions in every length need earlier turns. This is proven by tests, not claimed: for every such decision the best flights computed from the current message alone differ from the real best flights in every dataset profile, and forgetting at least one retained requirement changes the answer. Retention distances from 1 turn to more than 10 turns, and nine kinds of memory challenge, are covered. The metadata (what to retain, what to forget, since which turn) is derived from the fixture and never sent to the model.
 
@@ -271,7 +282,20 @@ Three levels, so a small question never needs the large file:
 - **Detailed** (`benchmark-detailed.json`, `benchmark-runs.csv`, `benchmark-turns.csv`): every run and every turn with verdicts, diagnostics, completion and failure information.
 - **Diagnostic** (`benchmark-diagnostic.ndjson`, optionally with the messages): one JSON object per line for every request with its usage. With messages, each message is stored once per run (`type: "content"`) and each request lists the IDs of what it sent. The file is written in pieces and never as one string.
 
-Every export records the application version, export schema version, scenario and dataset versions and the dataset fingerprint, the model ID, the configured generation settings, strategy settings, system prompt variant, version and hash, tool declaration version and hash, the search ordering policy and seeds, the order policy, the planned and actual order of runs, timestamps, retry counts, errors, completion status, the pricing configuration, the cache interpretation policy and whether snapshots are included. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a return are prefixed with an apostrophe, so a spreadsheet does not run them. Absent values are empty cells, never zeros.
+Every export records the application version, the source revision (git commit, uncommitted changes, SDK version, `unavailable` when not known), export schema version (now **3**, see [Export compatibility](#export-compatibility)), the exact configuration of every condition, scenario and dataset versions and the dataset fingerprint, the model ID, the configured generation settings, strategy settings, system prompt variant, version and hash, tool declaration version and hash, the search ordering policy and seeds, the order policy, the planned and actual order of runs, timestamps, retry counts, errors, completion status, the pricing configuration, the cache interpretation policy and whether snapshots are included. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a return are prefixed with an apostrophe, so a spreadsheet does not run them. Absent values are empty cells, never zeros.
+
+### Export compatibility
+
+Schema version **3** (application 0.4.0) adds fields and renames none. Everything that schema 2 contained keeps its name and meaning, and a reader of schema 2 can ignore the additions. What is new:
+
+- `configId` and `strategySettings` (complete, defaults included) on every run, summary row and execution-order entry, and `provenance.conditions`. `strategyId` still names the implementation, so **group by `configId`**. Two Structured State configurations share a `strategyId`. The settings of Structured State changed from `{}` to `{"includePreviousAssistantResponse": 1}`.
+- Resource accounting by full conversation, scored turns and unscored turns, the turn counts and the efficiency figures (in the summary and detailed JSON, and as CSV columns with the prefixes `all_`, `scored_` and `unscored_`). The old total columns are unchanged and mean the full conversation.
+- Hard constraint satisfaction (`hcsr_*` columns, `hardConstraintSatisfaction` in JSON) and the constraint-level diagnostics (a JSON cell `constraint_diagnostics`).
+- The counterfactual memory analysis of every executed scored turn (`memoryAnalysis` in JSON, `memory_class`, `counterfactual_tests` and `retained_requirements` in the turn CSV) and the accuracy by memory class.
+- `provenance.build`: commit, uncommitted changes, shallow clone, SDK version (and the CSV columns `git_commit`, `git_working_tree_dirty`, `genai_sdk_version`).
+- A `methodology` block with the accounting caveat, the classification policy and the compatibility note.
+
+The diagnostic NDJSON export keeps its streaming layout. Messages are still stored once per run, and the new analysis is a field of the existing `turn` lines, so no new format was introduced. Spreadsheet formula protection and the redaction of secrets apply to the new fields as to the old ones.
 
 Exports never contain API keys, authorization headers or credentials. They **do** contain the expected answers, so do not paste them into an agent prompt. Files are created in the browser and downloaded. Nothing is uploaded.
 
@@ -290,7 +314,7 @@ Remember that the large dataset and the long scenario multiply the token count. 
 
 - **One model, one run is an anecdote.** Models are non-deterministic. Use repetitions and read the spread. Temperature and thinking are the provider defaults unless you set them.
 - **Rollback on failure.** A failed turn is undone, including the user's message, so the run stops. Its remaining decisions are unavailable and the run is not ranked.
-- **Strategy-visible information.** The structured state strategy also gives Steve his previous answer. Its schema is domain specific on purpose.
+- **Strategy-visible information.** The structured state strategy also gives Steve his previous answer unless the ablation setting is off. Its schema is domain specific on purpose.
 - **Default route and date.** The base system prompt says the default route is Gdańsk to Barcelona and the default date is 2027-06-12. A memoryless agent therefore knows them. Every scenario states them in its first turn as well.
 - **The scenario is one story.** Some turns have the same winner as an earlier turn (for example F03). Per-turn results are more informative than one accuracy number.
 - **Distractors are filtered.** Extra GDN to BCN itineraries are accepted only if they leave all protected answers unchanged. They are not a natural sample.

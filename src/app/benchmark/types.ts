@@ -11,6 +11,9 @@ import type {
   TurnEvaluation,
 } from '../evaluation/types';
 import type { ScenarioLength } from '../scenarios/types';
+import type { MemoryAnalysis } from '../scenarios/memory-dependence';
+import type { Efficiency, ResourceAccounting } from './accounting';
+import type { HardConstraintMetrics, MemoryBreakdown } from './decision-quality';
 import type { PricingConfig } from './pricing';
 import type { UsageTotals } from './usage-totals';
 import type { Provenance } from './provenance';
@@ -180,6 +183,12 @@ export interface TurnResult {
   readonly objective: OptimizationObjective;
   /** Whether the scenario metadata says the answer needs information from earlier turns. Null when unknown. */
   readonly memoryDependent: boolean | null;
+  /**
+   * Counterfactual memory dependence of this turn (strong, weak or independent), with the tests behind
+   * it and the retention distances. Evaluator and inspector only: never sent to the agent. Null for
+   * unscored turns, turns that were not executed, and scenarios without memory metadata.
+   */
+  readonly memoryAnalysis: MemoryAnalysis | null;
   /** How the agent used selectFlight in the final successful attempt. Never affects the verdict. */
   readonly selectionDiagnostics: SelectionDiagnostics | null;
   /** What the reply says was selected versus what was selected. A diagnostic, not a metric. */
@@ -229,6 +238,16 @@ export interface RunMetrics extends UsageTotals {
   /** Failure kind of every failed request, including requests that were retried successfully. */
   readonly requestFailureKinds: Readonly<Record<string, number>>;
   readonly endToEndMs: number;
+  /**
+   * Resource use split into all executed turns, scored turns and unscored turns, with the turn counts.
+   * The fields inherited from UsageTotals are the full-conversation totals, as before.
+   */
+  readonly accounting: ResourceAccounting;
+  readonly efficiency: Efficiency;
+  /** Hard constraint satisfaction and constraint-level diagnostics. Next to, not instead of, accuracy. */
+  readonly hardConstraints: HardConstraintMetrics;
+  /** Accuracy of evaluated decisions by counterfactual memory dependence. */
+  readonly memoryBreakdown: MemoryBreakdown;
 }
 
 export interface RunRecord {
@@ -237,8 +256,16 @@ export interface RunRecord {
   readonly repetition: number;
   /** 1-based position of this run inside its repetition (its execution position in the block). */
   readonly positionInRepetition: number;
+  /** The strategy implementation, or the control ID. */
   readonly strategyId: string;
+  /**
+   * The identity of the condition: the strategy ID plus every setting that differs from its default
+   * (structured-state#includePreviousAssistantResponse=0). Results are grouped by this, never by
+   * strategyId, so two configurations of one strategy are never merged.
+   */
+  readonly configId: string;
   readonly strategyName: string;
+  /** The complete settings of the configuration, defaults included. */
   readonly strategySettings: Readonly<Record<string, number>>;
   readonly condition: ConditionKind;
   /** True for both control conditions. Controls are never ranked with strategies. */
@@ -268,7 +295,7 @@ export type BenchmarkStatus = 'running' | 'completed' | 'cancelled' | 'budget-ex
 export type BudgetReason = 'requests' | 'tokens' | 'usd' | 'usd-unestimable' | 'usd-needs-pricing';
 
 export interface BenchmarkResult {
-  readonly schemaVersion: 2;
+  readonly schemaVersion: 3;
   readonly status: BenchmarkStatus;
   readonly startedAt: string;
   readonly finishedAt: string | null;
@@ -287,6 +314,7 @@ export interface BenchmarkResult {
     readonly repetition: number;
     readonly position: number;
     readonly strategyId: string;
+    readonly configId: string;
   }[];
   /** Whether the planned order is balanced, and why not if it is not. */
   readonly orderBalance: {
@@ -320,6 +348,8 @@ export interface Progress {
   readonly totalRuns: number;
   readonly completedRuns: number;
   readonly strategyId: string;
+  readonly configId: string;
+  readonly strategyName: string;
   readonly repetition: number;
   readonly turnIndex: number;
   readonly totalTurns: number;

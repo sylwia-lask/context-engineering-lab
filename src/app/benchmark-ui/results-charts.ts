@@ -63,8 +63,8 @@ export class ResultsCharts {
 
   private readonly groups = computed(() => {
     const runs = this.store.result()?.runs ?? [];
-    return [...new Set(runs.map((r) => r.strategyId))].map((id) => {
-      const mine = runs.filter((r) => r.strategyId === id);
+    return [...new Set(runs.map((r) => r.configId))].map((id) => {
+      const mine = runs.filter((r) => r.configId === id);
       const style = strategyStyle(id);
       return {
         id,
@@ -140,9 +140,9 @@ export class ResultsCharts {
             ? []
             : [
                 {
-                  id: s.strategyId,
+                  id: s.configId,
                   label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
-                  color: strategyStyle(s.strategyId).color,
+                  color: strategyStyle(s.configId).color,
                   value: s.accuracy.mean * 100,
                   text: `${formatPercent(s.accuracy.mean)} (${s.accuracy.n} run${s.accuracy.n === 1 ? '' : 's'})`,
                   tip: `${s.strategyName}: mean decision accuracy of ${s.accuracy.n} complete run(s); ${s.correctDecisions} of ${s.evaluatedDecisions} judged decisions correct. Decisions of one run are not independent samples.`,
@@ -161,9 +161,9 @@ export class ResultsCharts {
             ? []
             : [
                 {
-                  id: s.strategyId,
+                  id: s.configId,
                   label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
-                  color: strategyStyle(s.strategyId).color,
+                  color: strategyStyle(s.configId).color,
                   value: s.costUsd.mean,
                   text: `${s.totals.cost.complete ? '' : '≥ '}${formatUsd(s.costUsd.mean)}`,
                   tip: `${s.strategyName}: mean estimated cost of ${s.costUsd.n} complete run(s)${s.totals.cost.complete ? '' : ' (a lower bound: some token counts were unavailable)'}. ${s.totals.cost.notes.join(' ')}`,

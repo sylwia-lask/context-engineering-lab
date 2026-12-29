@@ -1,7 +1,12 @@
 import { sanitizeSnapshot } from '../agent/sanitize';
 import type { Content, RequestRecord } from '../agent/types';
 import { APP_VERSION, EXPORT_SCHEMA_VERSION } from '../shared/version';
+import { ACCOUNTING_NOTE } from './accounting';
 import { summarizeStrategies, type StrategySummary } from './aggregate';
+import { constraintRows } from './decision-quality';
+import { CLASSIFICATION_POLICY } from '../scenarios/memory-dependence';
+import type { Efficiency, ResourceAccounting } from './accounting';
+import type { HardConstraintMetrics, MemoryBreakdown } from './decision-quality';
 import type { BenchmarkResult, RunRecord, TurnResult } from './types';
 import type { UsageTotals } from './usage-totals';
 
@@ -72,6 +77,16 @@ function header(result: BenchmarkResult, kind: string, options: ExportOptions) {
     cancellation: result.cancellation,
     totalRequestsMade: result.totalRequestsMade,
     notes: result.notes,
+    methodology: {
+      accountingNote: ACCOUNTING_NOTE,
+      memoryClassificationPolicy: CLASSIFICATION_POLICY,
+      memoryClassificationCaveat:
+        'Even strong counterfactual dependence does not prove that a correct answer involved memory retrieval. A model can guess correctly or use another cue.',
+      hardConstraintSatisfaction:
+        'Satisfied when the final successful selection exists and meets every mandatory constraint, optimal or not. Same evaluated denominator as decision accuracy.',
+      compatibility:
+        'Schema 3 adds configId, resource accounting by scored and unscored turns, hard constraint metrics, counterfactual memory analysis, and build provenance. Fields of schema 2 keep their names and meaning. The strategy settings of Structured State now include includePreviousAssistantResponse.',
+    },
   };
 }
 
@@ -89,6 +104,8 @@ const runHeader = ({ turns, requests, ...rest }: RunRecord) => rest;
 function strategyBrief(s: StrategySummary) {
   return {
     strategyId: s.strategyId,
+    configId: s.configId,
+    settings: s.settings,
     strategyName: s.strategyName,
     condition: s.condition,
     isReference: s.isReference,
@@ -106,6 +123,13 @@ function strategyBrief(s: StrategySummary) {
     tokensPerCorrectPooled: s.tokensPerCorrectPooled,
     totalsOfCompleteRuns: s.totals,
     totalsOfAllRuns: s.totalsAllRuns,
+    resourceAccounting: {
+      completeRuns: s.accounting,
+      allRuns: s.accountingAllRuns,
+      efficiencyOfCompleteRuns: s.efficiency,
+    },
+    hardConstraintSatisfaction: s.hardConstraints,
+    accuracyByMemoryDependence: s.memoryBreakdown,
   };
 }
 
@@ -293,6 +317,134 @@ function totalCells(t: UsageTotals): unknown[] {
   ];
 }
 
+const SCOPE_FIELDS = [
+  'requests',
+  'tool_calls',
+  'search_flights_calls',
+  'input_tokens',
+  'reported_cached_tokens',
+  'output_tokens',
+  'thinking_tokens',
+  'total_tokens',
+  'cumulative_latency_ms',
+  'estimated_cost_usd',
+  'cost_complete',
+];
+
+const scopeHeader = (prefix: string) => SCOPE_FIELDS.map((f) => `${prefix}_${f}`);
+
+const scopeCells = (t: UsageTotals): unknown[] => [
+  t.requests,
+  t.toolCalls,
+  t.searchFlightsCalls,
+  t.inputTokens,
+  t.cachedTokens,
+  t.outputTokens,
+  t.thinkingTokens,
+  t.totalTokens,
+  Math.round(t.cumulativeLatencyMs),
+  t.cost.usd,
+  t.cost.complete,
+];
+
+const ACCOUNTING_HEADER = [
+  'planned_turns',
+  'executed_turns',
+  'executed_scored_turns',
+  'executed_unscored_turns',
+  'skipped_turns',
+  'skipped_by_design_turns',
+  'not_reached_turns',
+  ...scopeHeader('all'),
+  ...scopeHeader('scored'),
+  ...scopeHeader('unscored'),
+  'total_conversation_tokens',
+  'scored_turn_tokens',
+  'unscored_turn_tokens',
+  'total_conversation_cost_usd',
+  'scored_turn_cost_usd',
+  'unscored_turn_cost_usd',
+  'total_tokens_per_correct_decision',
+  'scored_tokens_per_correct_decision',
+  'total_cost_per_correct_decision_usd',
+  'scored_cost_per_correct_decision_usd',
+];
+
+function accountingCells(a: ResourceAccounting, e: Efficiency): unknown[] {
+  return [
+    a.turns.planned,
+    a.turns.executed,
+    a.turns.executedScored,
+    a.turns.executedUnscored,
+    a.turns.skipped,
+    a.turns.skippedByDesign,
+    a.turns.notReached,
+    ...scopeCells(a.all),
+    ...scopeCells(a.scored),
+    ...scopeCells(a.unscored),
+    e.totalConversationTokens,
+    e.scoredTurnTokens,
+    e.unscoredTurnTokens,
+    e.totalConversationCostUsd,
+    e.scoredTurnCostUsd,
+    e.unscoredTurnCostUsd,
+    e.totalTokensPerCorrectDecision,
+    e.scoredTokensPerCorrectDecision,
+    e.totalCostPerCorrectDecisionUsd,
+    e.scoredCostPerCorrectDecisionUsd,
+  ];
+}
+
+const QUALITY_HEADER = [
+  'hcsr_evaluated_decisions',
+  'hcsr_satisfied',
+  'hcsr_rate',
+  'hcsr_optimal',
+  'hcsr_valid_but_suboptimal',
+  'hcsr_constraint_violations',
+  'hcsr_missing_selections',
+  'hcsr_invalid_selections',
+  'hcsr_model_failures',
+  'hcsr_unavailable_decisions',
+  'hcsr_infrastructure_unavailable',
+  'conditional_optimality_rate',
+  'constraint_diagnostics',
+  'memory_strong_evaluated',
+  'memory_strong_correct',
+  'memory_weak_evaluated',
+  'memory_weak_correct',
+  'memory_independent_evaluated',
+  'memory_independent_correct',
+  'memory_unclassified_evaluated',
+  'memory_unclassified_correct',
+];
+
+function qualityCells(h: HardConstraintMetrics, b: MemoryBreakdown): unknown[] {
+  return [
+    h.evaluatedDecisions,
+    h.satisfied,
+    h.rate,
+    h.optimal,
+    h.validButSuboptimal,
+    h.constraintViolations,
+    h.missingSelections,
+    h.invalidSelections,
+    h.modelFailures,
+    h.unavailable,
+    h.infrastructureUnavailable,
+    h.conditionalOptimalityRate,
+    constraintRows(h),
+    b.strong.evaluated,
+    b.strong.correct,
+    b.weak.evaluated,
+    b.weak.correct,
+    b.independent.evaluated,
+    b.independent.correct,
+    b.unclassified.evaluated,
+    b.unclassified.correct,
+  ];
+}
+
 function context(result: BenchmarkResult) {
   const c = result.config;
   const p = result.provenance;
@@ -316,6 +468,9 @@ function context(result: BenchmarkResult) {
       'system_prompt_version',
       'system_prompt_hash',
       'tool_declarations_hash',
+      'git_commit',
+      'git_working_tree_dirty',
+      'genai_sdk_version',
       'generation_settings_configured',
       'pricing_config',
       'cache_interpretation',
@@ -339,6 +494,9 @@ function context(result: BenchmarkResult) {
       p.systemPrompt.version,
       p.systemPrompt.hash,
       p.toolDeclarations.hash,
+      p.build.gitCommit,
+      p.build.workingTreeDirty,
+      p.build.genaiSdkVersion,
       c.generation,
       c.pricing,
       'reported-cached-over-all-input-v1',
@@ -355,10 +513,12 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     'repetition',
     'position_in_repetition',
     'strategy_id',
+    'config_id',
     'strategy_name',
     'condition',
     'is_control',
     'strategy_settings',
+    'include_previous_assistant_response',
     ...ctx.header,
     'search_order_seed',
     'status',
@@ -384,6 +544,8 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     'retries',
     'error',
     ...TOTAL_HEADER,
+    ...ACCOUNTING_HEADER,
+    ...QUALITY_HEADER,
   ];
   const rows = result.runs.map((r) => [
     r.runId,
@@ -391,10 +553,14 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     r.repetition,
     r.positionInRepetition,
     r.strategyId,
+    r.configId,
     r.strategyName,
     r.condition,
     r.isReference,
     r.strategySettings,
+    r.strategySettings['includePreviousAssistantResponse'] === undefined
+      ? null
+      : r.strategySettings['includePreviousAssistantResponse'] === 1,
     ...ctx.cells,
     r.searchOrder.seed,
     r.status,
@@ -420,6 +586,8 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     r.retries.length,
     r.error,
     ...totalCells(r.metrics),
+    ...accountingCells(r.metrics.accounting, r.metrics.efficiency),
+    ...qualityCells(r.metrics.hardConstraints, r.metrics.memoryBreakdown),
   ]);
   return csv(header, rows);
 }
@@ -430,12 +598,22 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
     'run_id',
     'repetition',
     'strategy_id',
+    'config_id',
     'condition',
     'turn_index',
     'turn_id',
     'label',
     'scored',
     'memory_dependent',
+    'memory_class',
+    'memory_class_decided_by',
+    'memory_scenario_flag_overstated',
+    'counterfactual_expected_flight_ids',
+    'counterfactual_tests',
+    'retained_requirements',
+    'max_retention_distance_from_introduction',
+    'max_retention_distance_from_last_statement',
+    'hard_constraints_pass',
     'status',
     'attempts',
     'failure',
@@ -472,12 +650,22 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
       run.runId,
       run.repetition,
       run.strategyId,
+      run.configId,
       run.condition,
       t.index + 1,
       t.turnId,
       t.label,
       t.scored,
       t.memoryDependent,
+      t.memoryAnalysis?.classification,
+      t.memoryAnalysis?.decidedBy,
+      t.memoryAnalysis?.overstated,
+      t.memoryAnalysis?.expectedFlightIds.join(';'),
+      t.memoryAnalysis?.tests,
+      t.memoryAnalysis?.retained,
+      t.memoryAnalysis?.maxDistanceFromIntroduction,
+      t.memoryAnalysis?.maxDistanceFromLastStatement,
+      t.scored && t.evaluation ? t.evaluation.hardConstraintsSatisfied : null,
       t.status,
       t.attempts,
       t.failure,
@@ -517,6 +705,8 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
 export function exportStrategiesCsv(result: BenchmarkResult): string {
   const header = [
     'strategy_id',
+    'config_id',
+    'strategy_settings',
     'strategy_name',
     'condition',
     'is_control',
@@ -555,9 +745,13 @@ export function exportStrategiesCsv(result: BenchmarkResult): string {
     'estimated_cost_all_runs_usd',
     'cost_complete_all_runs',
     'usage_incomplete',
+    ...ACCOUNTING_HEADER.map((h) => `complete_runs_${h}`),
+    ...QUALITY_HEADER.map((h) => `complete_runs_${h}`),
   ];
   const rows = summarizeStrategies(result).map((s) => [
     s.strategyId,
+    s.configId,
+    s.settings,
     s.strategyName,
     s.condition,
     s.isReference,
@@ -596,6 +790,8 @@ export function exportStrategiesCsv(result: BenchmarkResult): string {
     s.totalsAllRuns.cost.usd,
     s.totalsAllRuns.cost.complete,
     s.usageIncomplete,
+    ...accountingCells(s.accounting, s.efficiency),
+    ...qualityCells(s.hardConstraints, s.memoryBreakdown),
   ]);
   return csv(header, rows);
 }

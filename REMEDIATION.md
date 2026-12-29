@@ -120,6 +120,8 @@ Do not compare numbers from before and after these changes without saying so.
 | Default order, limits, timeout | | Counterbalanced order, 300 requests, 2,000,000 tokens, 120 s timeout. |
 | Export format | schema 2 | New files and new column names. |
 | Control names | | "Fresh context (reference)" is now "Informed reference". |
+| Phase 4: export format | schema 3, application 0.4.0 | Additive. New fields, no renamed or removed field (section 9). Group by `configId`. The recorded settings of Structured state are now `{includePreviousAssistantResponse: 1}` instead of `{}`, and its display name in a benchmark is "Structured state + previous response" (the ID `structured-state` is unchanged). |
+| Phase 4: comparison table | | Narrower. Input, output and thinking tokens, tool calls and cost per correct decision moved to the row details. The totals of the full conversation are unchanged. |
 
 Unchanged: the conference speaker scenario (1.0.0), the original 16 flights, the evaluator's rules, the price presets.
 
@@ -156,5 +158,27 @@ The pilot should answer two things: does the pipeline work end to end with the r
 - The claim diagnostic is a wording heuristic.
 - The first failed turn ends a run, so late turns of an unreliable condition are not measured.
 - Latency is not a controlled measurement.
-- The source commit is not recorded in exports. The dataset has only been fingerprinted on one JavaScript engine.
+- The dataset has only been fingerprinted on one JavaScript engine. (The source commit is recorded since phase 4, but only when the build ran inside the project's own git checkout.)
 - The thought signature placeholder for injected calls is documented by Google for client-executed calls, but it was not exercised against the real API.
+
+## 9. Phase 4: final methodological refinements before data collection
+
+Phase 4 changed what is reported, not what is sent to the model. With default settings the effective context of every strategy and control is byte-identical to the previous phase: `conditions.spec.ts` pins a hash of every request of a deterministic mock benchmark (both the conference and the retention scenario, all five strategies and both controls), recorded with the phase 3 code and re-checked against it. **Benchmark results collected before phase 4 under unchanged settings remain comparable.** What is new is the additional measurement of the same runs.
+
+| Requirement | Implementation | Where |
+| --- | --- | --- |
+| Scored and unscored accounting | Every turn's metrics are split into full conversation, scored and unscored views with turn counts (planned, executed, scored, unscored, skipped by design, not reached). A skipped control turn is not an executed zero-cost turn. Overhead belongs to the triggering turn. Missing metadata and incomplete costs keep their semantics. Efficiency metrics per correct decision for the full conversation and for scored turns. | `benchmark/accounting.ts`, `runner.ts` |
+| Hard Constraint Satisfaction Rate | Next to, not instead of, decision accuracy. Same evaluated denominator. Counts for suboptimal, violating, missing, invalid and model-failed decisions, conditional optimality, and per-constraint diagnostics (active, checked, violated, rate). | `benchmark/decision-quality.ts` |
+| Strong, weak and independent memory dependence | Counterfactual tests over single requirements, defined groups, qualifying pairs, the full set, the destination and the objective. Per-requirement results, source turns, retention distance from the introduction and from the last statement. Turn class is the strongest demonstrated one. No-feasible and not-testable are separate. Evaluator-only. | `scenarios/memory-dependence.ts`, `scenarios/retention.ts` |
+| Structured state ablation | Setting `includePreviousAssistantResponse` (default on). One implementation, two configurations with distinct identities. Extraction unchanged. | `strategies/structured-state.ts`, `benchmark/configuration.ts` |
+| Provenance | Commit, dirty flag, shallow flag, application and SDK versions, captured at build time by a dependency-free script into an ignored file, with explicit `unavailable` fallbacks. | `scripts/build-info.mjs`, `shared/build-info*.ts` |
+| Exports | Schema 3. All of the above. Existing sanitization, formula protection and the streaming diagnostic export are unchanged. | `benchmark/export.ts` |
+| UI | Primary metrics in the table, a scope selector, expandable details, a memory card, an inspector section and a revision label. | `benchmark-ui/*` |
+
+**Findings of the memory classification.** On the small (reference) dataset two decisions that the scenario flags as memory dependent are only weakly dependent: `r14-early-riser` and `r26-banner-lost` (without the cabin requirement the optimal set is `[F02, F16]`, which still contains the real answer). One is independent by design (`r04-no-paris`). On the medium and large datasets every decision of the retention scenario is strong. The prompts and the flights were not touched, so the scenario versions are unchanged (retention 1.0.0, dataset 3.0.0). The `retains` entries of the retention scenario gained derived fields (`lastStatedIn`, `reinforcedIn`) and `r03` declares that it carries the objective "cheapest" over from turn 2. They are metadata and are not sent to a model.
+
+**Changes of behaviour to know about.**
+
+- Results are grouped by `configId`. Before, two selections of one strategy with different settings would have been merged. The setup did not offer that, so no earlier benchmark is affected.
+- A benchmark with the same strategy twice in the same configuration is refused by the setup (`duplicateConfigurations`).
+- The version label shows `+dirty` when the tree has uncommitted changes. Results from such a build record `workingTreeDirty: true`.

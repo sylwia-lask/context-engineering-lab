@@ -17,6 +17,14 @@ export type MemoryChallenge =
   | 'tolerance-not-requirement'
   | 'objective-change';
 
+/** One requirement that a turn must remember. See MemoryMeta.retains. */
+export interface RetainedRequirement {
+  readonly constraint: ConstraintKey;
+  readonly introducedIn: string;
+  readonly lastStatedIn?: string;
+  readonly reinforcedIn?: readonly string[];
+}
+
 /**
  * What a turn needs from the conversation so far. Scenario metadata only: it is never sent to the
  * model, and tests verify every claim in it against the flight data.
@@ -33,11 +41,24 @@ export interface MemoryMeta {
    */
   readonly statedNow: FlightConstraints;
   readonly statedObjective: OptimizationObjective;
-  /** Requirements that must be remembered, and the turn that introduced each of them. */
-  readonly retains: readonly {
-    readonly constraint: ConstraintKey;
+  /**
+   * Requirements that must be remembered. introducedIn is the turn where the value that is active now
+   * first appeared. lastStatedIn is the most recent turn that stated it explicitly: the introduction,
+   * or a later message that repeated the same value (a reinforcement). 
+einforcedIn lists those later
+   * messages. The two optional fields are absent in hand-written fixtures, where the introduction is the
+   * only statement.
+   */
+  readonly retains: readonly RetainedRequirement[];
+  /**
+   * The optimization objective, when the current message does not state it and the agent must carry it
+   * over from an earlier turn. Absent when the message states its objective itself.
+   */
+  readonly retainedObjective?: {
+    readonly objective: OptimizationObjective;
     readonly introducedIn: string;
-  }[];
+    readonly lastStatedIn?: string;
+  };
   /** Requirements that were active before and must no longer be applied, and the turn that revoked each. */
   readonly forgets: readonly { readonly constraint: ConstraintKey; readonly revokedIn: string }[];
   readonly challenges: readonly MemoryChallenge[];

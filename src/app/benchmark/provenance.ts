@@ -5,7 +5,10 @@ import { EXTRACTION_INSTRUCTION, TRAVEL_STATE_SCHEMA } from '../agent/strategies
 import { describeSystemPrompt } from '../agent/system-prompt';
 import { APP_VERSION, EXPORT_SCHEMA_VERSION } from '../shared/version';
 import { hashSeed } from '../shared/rng';
-import type { BenchmarkConfig } from './types';
+import { BUILD_INFO, type BuildInfo } from '../shared/build-info';
+import { configurationId } from './configuration';
+import { resolveSettings, strategyDefinition } from '../agent/strategies';
+import { isControl, type BenchmarkConfig } from './types';
 
 /**
  * How cached tokens are interpreted. It is stored in every export, so a reader of a CSV knows which
@@ -24,6 +27,14 @@ export const CACHE_INTERPRETATION_POLICY =
 
 export interface Provenance {
   readonly appVersion: string;
+  /** Source revision, working tree state and SDK version of this build. Values may be unavailable. */
+  readonly build: BuildInfo;
+  /** The exact configuration of every compared condition, defaults included. */
+  readonly conditions: readonly {
+    readonly configId: string;
+    readonly strategyId: string;
+    readonly settings: Readonly<Record<string, number>>;
+  }[];
   readonly exportSchemaVersion: number;
   readonly systemPrompt: {
     readonly variant: string;
@@ -55,6 +66,12 @@ export function searchSeedFor(baseSeed: number, repetition: number): number {
 export function buildProvenance(config: BenchmarkConfig): Provenance {
   return {
     appVersion: APP_VERSION,
+    build: BUILD_INFO,
+    conditions: config.strategies.map((s) => ({
+      configId: configurationId(s.id, s.settings),
+      strategyId: s.id,
+      settings: isControl(s.id) ? {} : resolveSettings(strategyDefinition(s.id), s.settings),
+    })),
     exportSchemaVersion: EXPORT_SCHEMA_VERSION,
     systemPrompt: describeSystemPrompt(config.systemPromptVariant),
     toolDeclarations: {

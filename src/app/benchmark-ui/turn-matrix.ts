@@ -118,6 +118,15 @@ type VerdictKey = keyof typeof VERDICTS;
                 >{{ d.cell.symbol }} {{ d.cell.label }}</span
               >
             </dd>
+            @if (t.evaluation; as ev) {
+              @if (ev.hardConstraintsSatisfied !== null) {
+                <dt>Hard constraints</dt>
+                <dd>
+                  {{ ev.hardConstraintsSatisfied ? 'satisfied' : 'not satisfied' }}
+                  <small>(a valid but suboptimal flight satisfies them)</small>
+                </dd>
+              }
+            }
             <dt>Selected flight</dt>
             <dd>
               {{ t.evaluation?.selectedFlightId ?? 'none selected this turn' }}
@@ -142,6 +151,68 @@ type VerdictKey = keyof typeof VERDICTS;
               <dd>
                 {{ t.memoryDependent ? 'yes' : 'no' }}
                 <small>(scenario metadata: never sent to the model)</small>
+              </dd>
+            }
+            @if (t.memoryAnalysis; as m) {
+              <dt>Memory dependence</dt>
+              <dd>
+                <span class="bm-class">{{ classLabel(m.classification) }}</span>
+                @if (m.decidedBy) {
+                  <small>decided by: {{ m.decidedBy }}</small>
+                }
+                @if (m.overstated) {
+                  <br /><small class="bm-bad"
+                    >The scenario flags this turn as memory dependent, but no counterfactual test is
+                    strong: the flag overstates the need for memory.</small
+                  >
+                }
+                <br /><small
+                  >Evaluator metadata, never sent to the agent. Even strong dependence does not
+                  prove that a correct answer retrieved the memory: a model can guess or use another
+                  cue. Policy: {{ m.policy }}</small
+                >
+              </dd>
+              <dt>Expected optimal flights</dt>
+              <dd>{{ m.expectedFlightIds.join(', ') || 'none' }}</dd>
+              <dt>Remembered requirements</dt>
+              <dd>
+                @if (m.retained.length === 0) {
+                  nothing to remember
+                } @else {
+                  <ul>
+                    @for (r of m.retained; track r.constraint) {
+                      <li>
+                        <strong>{{ r.constraint }}</strong>: introduced in turn
+                        {{ r.introducedTurn }} ({{ r.introducedIn }})
+                        @if (r.reinforcedIn.length > 0) {
+                          , repeated in {{ r.reinforcedIn.join(', ') }}
+                        }
+                        ; last stated in turn {{ r.lastStatedTurn }}. Distance:
+                        {{ r.distanceFromIntroduction }} turn(s) from the introduction,
+                        {{ r.distanceFromLastStatement }} from the last statement. Forgetting it
+                        alone:
+                        {{ outcomeLabel(r.singleRemovalOutcome) }}
+                      </li>
+                    }
+                  </ul>
+                }
+              </dd>
+              <dt>Counterfactual tests</dt>
+              <dd>
+                @if (m.tests.length === 0) {
+                  none
+                } @else {
+                  <ul>
+                    @for (c of m.tests; track c.id) {
+                      <li>
+                        forget <strong>{{ c.id }}</strong> (from
+                        {{ c.sourceTurns.join(', ') || '—' }}): optimal [{{
+                          c.counterfactualFlightIds.join(', ')
+                        }}], {{ outcomeLabel(c.outcome) }}
+                      </li>
+                    }
+                  </ul>
+                }
               </dd>
             }
             @if (t.contextTokensAtStart !== null) {
@@ -248,8 +319,8 @@ export class TurnMatrix {
 
   protected readonly columns = computed<Column[]>(() => {
     const runs = this.store.result()?.runs ?? [];
-    return [...new Set(runs.map((r) => r.strategyId))].map((id) => {
-      const mine = runs.filter((r) => r.strategyId === id);
+    return [...new Set(runs.map((r) => r.configId))].map((id) => {
+      const mine = runs.filter((r) => r.configId === id);
       return { id, name: mine[0].strategyName, runs: mine };
     });
   });
@@ -298,6 +369,31 @@ export class TurnMatrix {
       ...(s.finalSelectionNotRetrieved ? ['final flight was never retrieved in this session'] : []),
     ];
     return parts.join('; ');
+  }
+
+  protected classLabel(c: string): string {
+    return (
+      (
+        { strong: 'Strong', weak: 'Weak', independent: 'Memory independent' } as Record<
+          string,
+          string
+        >
+      )[c] ?? c
+    );
+  }
+
+  protected outcomeLabel(o: string | null): string {
+    return o === null
+      ? 'not tested'
+      : ((
+          {
+            strong: 'strong (optimal sets are disjoint)',
+            weak: 'weak (optimal sets overlap)',
+            independent: 'independent (optimal set unchanged)',
+            'no-feasible-candidate': 'no feasible flight without it (not counted as strong)',
+            'not-testable': 'not testable (the fallback objective is the same)',
+          } as Record<string, string>
+        )[o] ?? o);
   }
 
   protected claimLabel(c: string): string {

@@ -1,8 +1,13 @@
 {
   "name": "context-engineering-lab",
-  "version": "0.0.0",
+  "version": "0.4.0",
   "scripts": {
     "ng": "ng",
+    "build-info": "node scripts/build-info.mjs",
+    "prestart": "node scripts/build-info.mjs",
+    "prebuild": "node scripts/build-info.mjs",
+    "prewatch": "node scripts/build-info.mjs",
+    "pretest": "node scripts/build-info.mjs",
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",

@@ -1,6 +1,7 @@
 import { copyContents, finalAnswer, prependText, splitCurrent, userMessage } from './turns';
 import {
   StrategyOutputError,
+  resolveSettings,
   type BuiltContext,
   type ContextStrategy,
   type PrepareInput,
@@ -170,14 +171,25 @@ export function parseTravelState(text: string): TravelState {
 /**
  * Strategy E: the conversation is replaced by a structured state that a separate model request
  * updates every turn from the previous state and the latest user message.
- * The main agent sees the state, the current message, the tool calls of the current turn, and its own
- * previous answer (so that "that flight" still has a meaning). Nothing else from the history.
+ * The main agent sees the state, the current message, the tool calls of the current turn, and (unless
+ * includePreviousAssistantResponse is off) its own previous answer, so that "that flight" still has a
+ * meaning. Nothing else from the history.
+ *
+ * includePreviousAssistantResponse exists for one ablation: it measures what the previous answer
+ * adds on top of the extracted state. It changes only what the MAIN agent sees. The extraction request
+ * is built from the same state and the same user message in both configurations, and it never
+ * contains an assistant message. With the setting off, no assistant message of an earlier turn reaches
+ * the main agent through any channel. The strategy keeps no record of earlier selections.
  */
 export class StructuredState implements ContextStrategy {
   readonly id = 'structured-state';
   readonly name = 'Structured state';
-  readonly config = {};
+  readonly config: Record<string, number>;
   private state: TravelState = structuredClone(EMPTY_TRAVEL_STATE);
+
+  constructor(private readonly includePreviousAssistantResponse = true) {
+    this.config = { [INCLUDE_PREVIOUS_RESPONSE]: includePreviousAssistantResponse ? 1 : 0 };
+  }
 
   async prepareTurn({ history, currentTurnId, callModel }: PrepareInput): Promise<void> {
     const { current } = splitCurrent(history, currentTurnId);
@@ -199,7 +211,8 @@ export class StructuredState implements ContextStrategy {
   build({ history, currentTurnId }: TurnInput): BuiltContext {
     const { completed, current } = splitCurrent(history, currentTurnId);
     const previous = completed.at(-1);
-    const previousAnswer = previous ? finalAnswer(previous) : '';
+    const previousAnswer =
+      this.includePreviousAssistantResponse && previous ? finalAnswer(previous) : '';
     const header = [
       'Current travel requirements, extracted automatically from the conversation so far. They replace the earlier conversation, which you cannot see:',
       JSON.stringify(this.state, null, 2),
@@ -231,11 +244,30 @@ export class StructuredState implements ContextStrategy {
   describeState = (): StrategyStateView => ({ structuredState: structuredClone(this.state) });
 }
 
+/** The settings key of the ablation. Stored as 1 (included, the default) or 0 (excluded). */
+export const INCLUDE_PREVIOUS_RESPONSE = 'includePreviousAssistantResponse';
+
 export const STRUCTURED_STATE: StrategyDefinition = {
   id: 'structured-state',
   name: 'Structured state',
   description:
     'Replaces the conversation with a JSON state of the current requirements, updated by an extra model request.',
-  settings: [],
-  create: () => new StructuredState(),
+  settings: [
+    {
+      key: INCLUDE_PREVIOUS_RESPONSE,
+      label: 'Include the previous assistant response',
+      min: 0,
+      max: 1,
+      default: 1,
+      kind: 'boolean',
+    },
+  ],
+  create: (settings) =>
+    new StructuredState(
+      resolveSettings(STRUCTURED_STATE, settings)[INCLUDE_PREVIOUS_RESPONSE] === 1,
+    ),
+  configurationName: (settings) =>
+    settings[INCLUDE_PREVIOUS_RESPONSE] === 0
+      ? 'Structured state only'
+      : 'Structured state + previous response',
 };

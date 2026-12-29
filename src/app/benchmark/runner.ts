@@ -3,7 +3,7 @@ import { RequestNotSent, failureKindOf } from '../agent/failures';
 import { findFlightById, searchFlightDataset } from '../agent/flights/flights';
 import { DATASET_SEED, DATASET_VERSION, datasetFingerprint } from '../agent/flights/dataset';
 import { buildSystemPrompt } from '../agent/system-prompt';
-import { createStrategy, strategyDefinition } from '../agent/strategies';
+import { createStrategy } from '../agent/strategies';
 import { sanitizeSnapshot } from '../agent/sanitize';
 import { normalizeUsage } from '../agent/usage';
 import {
@@ -21,7 +21,11 @@ import { diagnoseSelections, observeSelections } from '../evaluation/selections'
 import { compareState } from '../evaluation/state-comparison';
 import type { TurnEvaluation, Verdict } from '../evaluation/types';
 import { scenarioById } from '../scenarios';
+import { analyzeMemoryDependence } from '../scenarios/memory-dependence';
 import type { ScenarioInstance, ScenarioTurn } from '../scenarios/types';
+import { accountTurns, efficiencyOf } from './accounting';
+import { configurationId, configurationName } from './configuration';
+import { hardConstraintMetrics, memoryBreakdown } from './decision-quality';
 import { injectContext } from './inject';
 import { planOrder, planRuns, type Plan } from './order';
 import { estimateCost } from './pricing';
@@ -179,6 +183,10 @@ const BUDGET_MESSAGES: Record<
     'An estimated spend limit is set, but no pricing is configured. No request was sent.',
 };
 
+/** The display name of a condition: a control's name, or the strategy configuration's name. */
+const nameOf = (id: string, settings: Readonly<Record<string, number>>): string =>
+  isControl(id) ? CONDITION_NAMES[id] : configurationName(id, settings);
+
 const defaultSleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (ms <= 0 || signal?.aborted) {
@@ -243,6 +251,7 @@ export function runMetrics(
   planned: number,
   endToEndMs: number,
   status: RunStatus,
+  control = false,
 ): RunMetrics {
   const totals = summarizeRequests(records, config.pricing);
   const scored = turns.filter((t) => t.scored);
@@ -253,8 +262,13 @@ export function runMetrics(
   const correct = verdicts.filter((v) => v === 'correct').length;
   const unavailable = planned - evaluated;
   const failedKinds = scored.flatMap((t) => (t.failureKind ? [t.failureKind] : []));
+  const accounting = accountTurns(turns, control, config.pricing);
   return {
     ...totals,
+    accounting,
+    efficiency: efficiencyOf(accounting, correct),
+    hardConstraints: hardConstraintMetrics(scored, planned),
+    memoryBreakdown: memoryBreakdown(scored),
     plannedDecisions: planned,
     attemptedDecisions: scored.filter((t) => t.attempts > 0).length,
     evaluatedDecisions: evaluated,
@@ -307,7 +321,7 @@ export async function runBenchmark(
   const fingerprint = datasetFingerprint();
 
   const snapshot = (current?: RunRecord, finishedAt: string | null = null): BenchmarkResult => ({
-    schemaVersion: 2,
+    schemaVersion: 3,
     status,
     startedAt,
     finishedAt,
@@ -325,6 +339,7 @@ export async function runBenchmark(
       repetition: p.repetition,
       position: p.position,
       strategyId: p.selection.id,
+      configId: configurationId(p.selection.id, p.selection.settings),
     })),
     orderBalance: { balanced: order.balanced, rotations: order.rotations, note: order.note },
     runs: current ? [...runs, current] : [...runs],
@@ -377,6 +392,8 @@ export async function runBenchmark(
       totalRuns: plans.length,
       completedRuns: runs.length,
       strategyId: plan.selection.id,
+      configId: configurationId(plan.selection.id, plan.selection.settings),
+      strategyName: nameOf(plan.selection.id, plan.selection.settings),
       repetition: plan.repetition,
       turnIndex: 0,
       totalTurns: scenario.turns.length,
@@ -399,6 +416,8 @@ export async function runBenchmark(
     totalRuns: plans.length,
     completedRuns: runs.length,
     strategyId: '',
+    configId: '',
+    strategyName: '',
     repetition: 0,
     turnIndex: 0,
     totalTurns: scenario.turns.length,
@@ -429,7 +448,8 @@ async function executeRun(
 ): Promise<RunRecord> {
   const condition = conditionOf(plan.selection.id);
   const control = isControl(plan.selection.id);
-  const definition = control ? null : strategyDefinition(plan.selection.id);
+  const configId = configurationId(plan.selection.id, plan.selection.settings);
+  const strategyName = nameOf(plan.selection.id, plan.selection.settings);
   const strategy = control
     ? createStrategy('full-history')
     : createStrategy(plan.selection.id, plan.selection.settings);
@@ -488,7 +508,8 @@ async function executeRun(
       repetition: plan.repetition,
       positionInRepetition: plan.position,
       strategyId: plan.selection.id,
-      strategyName: control ? CONDITION_NAMES[plan.selection.id] : definition!.name,
+      configId,
+      strategyName,
       strategySettings: control ? {} : strategy.config,
       condition,
       isReference: control,
@@ -510,6 +531,7 @@ async function executeRun(
         plannedScored,
         performance.now() - started,
         current,
+        control,
       ),
     };
   };
@@ -548,6 +570,7 @@ async function executeRun(
       sleep,
       retries,
       retrieved,
+      scenario.turns,
     );
     turns.push(outcome.result);
     allRecords.push(
@@ -561,6 +584,8 @@ async function executeRun(
     report(buildRun('running'), {
       runIndex: plan.runIndex,
       strategyId: plan.selection.id,
+      configId,
+      strategyName,
       repetition: plan.repetition,
       turnIndex: index + 1,
       totalTurns: scenario.turns.length,
@@ -622,6 +647,7 @@ function skippedTurn(
     expectedConstraints: turn.expectedConstraints,
     objective: turn.objective,
     memoryDependent: turn.memory?.dependent ?? null,
+    memoryAnalysis: null,
     selectionDiagnostics: null,
     claim: null,
     contextTokensAtStart: null,
@@ -642,6 +668,7 @@ async function executeTurn(
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>,
   retries: RetryRecord[],
   retrieved: Set<string>,
+  scenarioTurns: readonly ScenarioTurn[],
 ): Promise<{
   result: TurnResult;
   records: RequestRecord[];
@@ -764,6 +791,17 @@ async function executeTurn(
     expectedConstraints: turn.expectedConstraints,
     objective: turn.objective,
     memoryDependent: turn.memory?.dependent ?? null,
+    // Evaluator side only. Computed from the dataset, never from anything the agent produced.
+    memoryAnalysis: analyzeMemoryDependence(turn, {
+      turns: scenarioTurns,
+      candidatesFor: (c) =>
+        searchFlightDataset(
+          c.origin ?? '',
+          c.destination ?? '',
+          c.date ?? '',
+          config.datasetProfile,
+        ),
+    }),
     selectionDiagnostics,
     claim,
     contextTokensAtStart: firstMain?.usage?.promptTokens ?? null,

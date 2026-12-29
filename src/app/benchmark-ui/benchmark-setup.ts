@@ -83,17 +83,47 @@ const num = (event: Event, fallback = 0) => {
             @if (store.isSelected(d.id)) {
               <div class="bm-settings">
                 @for (s of d.settings; track s.key) {
-                  <label class="bm-field inline">
-                    <span class="label">{{ s.label }}</span>
-                    <input
-                      class="field mono"
-                      type="number"
-                      [min]="s.min"
-                      [max]="s.max"
-                      [value]="store.settingValue(d.id, s.key, s.default)"
-                      (change)="store.setStrategySetting(d.id, s.key, number($event, s.default))"
-                    />
-                  </label>
+                  @if (s.kind === 'boolean') {
+                    <label class="bm-field inline">
+                      <span class="label">{{ s.label }}</span>
+                      <select
+                        class="field"
+                        [attr.aria-label]="s.label + ' for ' + d.name"
+                        (change)="store.setVariantMode(d.id, s.key, variant(val($event)))"
+                      >
+                        <option
+                          value="on"
+                          [selected]="store.variantMode(d.id, s.key, s.default) === 'on'"
+                        >
+                          Yes (default)
+                        </option>
+                        <option
+                          value="off"
+                          [selected]="store.variantMode(d.id, s.key, s.default) === 'off'"
+                        >
+                          No
+                        </option>
+                        <option
+                          value="both"
+                          [selected]="store.variantMode(d.id, s.key, s.default) === 'both'"
+                        >
+                          Compare both (two conditions)
+                        </option>
+                      </select>
+                    </label>
+                  } @else {
+                    <label class="bm-field inline">
+                      <span class="label">{{ s.label }}</span>
+                      <input
+                        class="field mono"
+                        type="number"
+                        [min]="s.min"
+                        [max]="s.max"
+                        [value]="store.settingValue(d.id, s.key, s.default)"
+                        (change)="store.setStrategySetting(d.id, s.key, number($event, s.default))"
+                      />
+                    </label>
+                  }
                 }
               </div>
             }
@@ -270,7 +300,8 @@ const num = (event: Event, fallback = 0) => {
             [value]="draft().generation.seed ?? ''"
             (change)="setModelSeed($event)"
           />
-        </label>        <label class="bm-field">
+        </label>
+        <label class="bm-field">
           <span class="label">Thinking level (blank = provider default)</span>
           <select class="field" (change)="setThinkingLevel(val($event))">
             <option value="" [selected]="!draft().generation.thinkingLevel">
@@ -420,6 +451,8 @@ export class BenchmarkSetup {
   protected val(event: Event): string {
     return (event.target as HTMLSelectElement).value;
   }
+  protected variant = (v: string) =>
+    (v === 'off' || v === 'both' ? v : 'on') as 'on' | 'off' | 'both';
   protected asLength = (v: string) => v as ScenarioLength;
   protected asProfile = (v: string) => v as DatasetProfile;
   protected clamp = (v: number, min: number, max: number) =>
@@ -465,7 +498,8 @@ export class BenchmarkSetup {
     void seed;
     const value = Number(raw);
     this.store.update({
-      generation: raw === '' || !Number.isFinite(value) ? rest : { ...rest, seed: Math.trunc(value) },
+      generation:
+        raw === '' || !Number.isFinite(value) ? rest : { ...rest, seed: Math.trunc(value) },
     });
   }
   protected setThinkingBudget(event: Event): void {

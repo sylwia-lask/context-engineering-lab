@@ -81,6 +81,11 @@ export interface StrategySetting {
   readonly min: number;
   readonly max: number;
   readonly default: number;
+  /**
+   * oolean settings are stored as 0 or 1 (like every setting, as a number, so that they fit the
+   * same exports) and are shown as a checkbox. Absent means a plain number.
+   */
+  readonly kind?: 'number' | 'boolean';
 }
 
 export interface StrategyDefinition {
@@ -90,6 +95,13 @@ export interface StrategyDefinition {
   readonly settings: readonly StrategySetting[];
   /** Builds a fresh strategy with its own empty state. Missing settings use the defaults. */
   create(settings?: Readonly<Record<string, number>>): ContextStrategy;
+  /**
+   * The display name of one configuration of this strategy, when the configurations must be told
+   * apart by name (for instance two ablation conditions in one benchmark). Absent: 
+ame.
+   * settings is already resolved (defaults filled in).
+   */
+  configurationName?(settings: Readonly<Record<string, number>>): string;
 }
 
 /** Fills in defaults and clamps values, so a bad setting can never break a strategy. */

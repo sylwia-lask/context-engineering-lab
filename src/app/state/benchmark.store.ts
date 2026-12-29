@@ -9,6 +9,7 @@ import {
   exportSummaryJson,
   exportTurnsCsv,
 } from '../benchmark/export';
+import { duplicateConfigurations } from '../benchmark/configuration';
 import { presetFor, type PricingConfig } from '../benchmark/pricing';
 import { runBenchmark } from '../benchmark/runner';
 import {
@@ -53,7 +54,8 @@ export class BenchmarkStore {
       !this.running() &&
       this.acknowledged() &&
       this.session.hasApiKey() &&
-      this.draft().strategies.length > 0,
+      this.draft().strategies.length > 0 &&
+      duplicateConfigurations(this.effective().strategies).length === 0,
   );
 
   update(patch: Partial<BenchmarkConfig>): void {
@@ -63,6 +65,30 @@ export class BenchmarkStore {
 
   isSelected(id: string): boolean {
     return this.draft().strategies.some((s) => s.id === id);
+  }
+
+  /** The state of a boolean setting across the selected configurations of a strategy. */
+  variantMode(id: string, key: string, fallback: number): 'on' | 'off' | 'both' {
+    const values = new Set(
+      this.draft()
+        .strategies.filter((s) => s.id === id)
+        .map((s) => s.settings[key] ?? fallback),
+    );
+    return values.size > 1 ? 'both' : values.has(0) ? 'off' : 'on';
+  }
+
+  /**
+   * Sets a boolean setting of a strategy. `both` selects two configurations of the same strategy
+   * (for an ablation). They stay independent conditions with their own identity.
+   */
+  setVariantMode(id: string, key: string, mode: 'on' | 'off' | 'both'): void {
+    const current = this.draft().strategies.filter((s) => s.id === id);
+    const base = { ...(current[0]?.settings ?? {}) };
+    const variants = mode === 'both' ? [1, 0] : [mode === 'on' ? 1 : 0];
+    const others = this.draft().strategies.filter((s) => s.id !== id);
+    this.update({
+      strategies: [...others, ...variants.map((v) => ({ id, settings: { ...base, [key]: v } }))],
+    });
   }
 
   toggleStrategy(id: string, on: boolean): void {

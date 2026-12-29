@@ -29,15 +29,24 @@
     @for (s of activeDefinition().settings; track s.key) {
       <label>
         <span class="label">{{ s.label }}</span>
-        <input
-          class="field mono"
-          type="number"
-          [min]="s.min"
-          [max]="s.max"
-          [value]="settingValue(s.key, s.default)"
-          [disabled]="!store.canReconfigure()"
-          (change)="setSetting(s.key, $any($event.target).value)"
-        />
+        @if (s.kind === 'boolean') {
+          <input
+            type="checkbox"
+            [checked]="settingValue(s.key, s.default) === 1"
+            [disabled]="!store.canReconfigure()"
+            (change)="setSetting(s.key, $any($event.target).checked ? '1' : '0')"
+          />
+        } @else {
+          <input
+            class="field mono"
+            type="number"
+            [min]="s.min"
+            [max]="s.max"
+            [value]="settingValue(s.key, s.default)"
+            [disabled]="!store.canReconfigure()"
+            (change)="setSetting(s.key, $any($event.target).value)"
+          />
+        }
       </label>
     }
     <label>

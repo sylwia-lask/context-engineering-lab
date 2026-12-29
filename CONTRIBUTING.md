@@ -81,6 +81,18 @@ If your strategy needs the model (for example to summarize), implement `prepareT
 
 Rules for fairness: do not keep a hidden copy of anything you removed, do not use scenario data or expected answers, and keep scenario entities, example answers and airport or country mappings out of your instructions. A domain specific schema is allowed if it contains general concepts only. Document its inductive bias, as `structured-state.ts` does.
 
+### Settings, boolean settings and configuration identity
+
+A strategy lists its tunable `settings` (key, label, minimum, maximum, default). Every setting is stored as a **number**, so that exports stay uniform. A setting with `kind: 'boolean'` is stored as 0 or 1 and shown as a select (setup) or a checkbox (playground). `Structured state` has one, `includePreviousAssistantResponse`.
+
+Rules that keep an ablation honest:
+
+- **One implementation, several configurations.** Do not copy a strategy to compare two behaviours. Add a setting, make its default the old behaviour, and make sure that with the default the effective context is byte-identical to before (`src/app/benchmark/conditions.spec.ts` pins a hash of every request of every strategy under default settings, and fails if a context changes).
+- **A configuration has an identity.** `configurationId(id, settings)` (`src/app/benchmark/configuration.ts`) is the strategy ID when every setting is at its default, otherwise the ID plus the settings that differ, for example `structured-state#includePreviousAssistantResponse=0`. Everything that groups, ranks, colours or exports results uses `configId`, never `strategyId`. Never key a map, a chart series or a table row by `strategyId`.
+- Give a configuration a readable name with `configurationName` on the definition when the settings must be told apart in a table.
+- Record the full settings in `config` of the strategy instance. They end up in every export.
+- Test that the new setting changes only what it should, that the other inputs of the strategy's own requests are identical, and that neither configuration can see evaluator metadata.
+
 ## Add a benchmark scenario
 
 A scenario is a list of turns. Every scored turn names the requirements active after that message, and the expected winners are computed from the dataset.
@@ -166,6 +178,9 @@ Writing good turns:
 - Include turns that cancel, restore and replace requirements, and turns that are only chat.
 - Make every scored turn have exactly one winner. Ties are accepted by the engine, but one winner is easier to read.
 
+### Memory metadata and the counterfactual classification
+
+A scenario that wants its decisions classified as strong, weak or independent (see [METHODOLOGY.md](METHODOLOGY.md#strong-weak-and-independent-memory-dependence-counterfactual-classification)) declares `memory` on each scored turn: `statedNow` (what the current message says by itself), `retains` (each remembered requirement, the turn that introduced the current value and, optionally, the later turns that repeated it) and, where an objective is carried over, `retainedObjective`. `analyzeMemoryDependence` (`src/app/scenarios/memory-dependence.ts`) does the rest from the flight data: you do not write the class by hand. Never move a constraint into `statedNow` to change a class: the metadata must describe the prompt. Add a test that compares every counterfactual set with the independent solver (`src/app/scenarios/testing/independent-solver.ts`) in all three dataset profiles, and look at the result before you publish: a decision that is only weakly dependent can be answered without memory. Do not edit flights or prompts to raise the number of strong decisions.
 ## Add flight fixtures
 
 - Handcrafted itineraries go in `agent/flights/dataset/handcrafted.ts`. Give each one a comment that says why it exists.

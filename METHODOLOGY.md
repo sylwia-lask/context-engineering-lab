@@ -23,11 +23,26 @@ Every strategy reads the same recorded `ConversationHistory`, which it never mod
 | Sliding window | The last N completed turns and the whole current turn. | none |
 | Tool result pruning | All user messages and all assistant text of completed turns. Function call and response parts are removed (a message that held text and a call keeps its text). The current turn is whole. | none |
 | Summarization | A rolling summary plus the most recent turns verbatim. | one per trigger |
-| Structured state | A JSON state, the current message with its tool calls, and the assistant's previous answer. | one per turn |
+| Structured state | A JSON state, the current message with its tool calls, and (unless includePreviousAssistantResponse is off) the assistant's previous answer. | one per turn |
 
-**Structured state has a domain-specific inductive bias, on purpose.** Its schema is written for flight search (`excludedCountries`, `earliestDeparture`, `checkedBaggageRequired`, layover limits, and so on). Knowing which concepts matter in a domain is the advantage of structured state over a free-form summary, and the lab measures it. Two rules keep the comparison honest: the schema and the extraction prompt contain general travel concepts only (no scenario entity, no example answer, no airport or country mapping), and the strategy never sees the evaluator's expected state. The evaluator compares the extracted state with the expected requirements afterwards, only to report mismatches. A result for this strategy answers "what does a hand-designed domain schema buy?", not "what does a generic structured memory buy?". The previous assistant answer is a second information channel that no other strategy has in this form.
+**Structured state has a domain-specific inductive bias, on purpose.** Its schema is written for flight search (`excludedCountries`, `earliestDeparture`, `checkedBaggageRequired`, layover limits, and so on). Knowing which concepts matter in a domain is the advantage of structured state over a free-form summary, and the lab measures it. Two rules keep the comparison honest: the schema and the extraction prompt contain general travel concepts only (no scenario entity, no example answer, no airport or country mapping), and the strategy never sees the evaluator's expected state. The evaluator compares the extracted state with the expected requirements afterwards, only to report mismatches. A result for this strategy answers "what does a hand-designed domain schema buy?", not "what does a generic structured memory buy?". The previous assistant answer is a second information channel that no other strategy has in this form. It can be switched off to measure it (see the ablation below).
 
 Strategy overhead (summaries, state extractions) is recorded as ordinary requests and counted in every total of that strategy.
+
+### Structured State ablation: `includePreviousAssistantResponse`
+
+The previous assistant answer is an information channel of its own, so it can be measured on its own. Structured State has a boolean setting `includePreviousAssistantResponse` (default **on**, which is the behaviour of every earlier phase, byte for byte).
+
+| Configuration | Identity (`configId`) | Name | What the main agent sees |
+| --- | --- | --- | --- |
+| on (default) | `structured-state` | Structured state + previous response | state, previous answer, current message, current tool calls |
+| off | `structured-state#includePreviousAssistantResponse=0` | Structured state only | state, current message, current tool calls |
+
+With the setting off, no assistant message of an earlier turn reaches the main agent through any channel: the header omits "Your previous answer to the user", the history is still never sent, and the strategy keeps no record of earlier selections. The extraction request is built from the same state and the same user message in both configurations and never contains an assistant message, so the state extraction process is unchanged. The base system prompt and the tool declarations are the same. The evaluation engine is the same. Tests assert each of these statements (previous content present when on, absent when off, extraction input identical for an identical state and message, no evaluator metadata in either).
+
+Both configurations are one implementation (`StructuredState`) with one setting. In a benchmark they are two conditions: they have separate runs, sessions and strategy state, separate rows, series and ranks, and separate counterbalancing slots. **Results are grouped by `configId`, never by strategy ID**, so the two can never be merged. The setup offers "Compare both (two conditions)". Every export records the complete settings of every condition (`strategySettings`, `provenance.conditions`, and the CSV column `include_previous_assistant_response`).
+
+Reading the result: the difference between the two conditions is attributable to the previous answer only if nothing else varies. The ablation does not say how a generic memory behaves, and the previous answer may carry flight IDs, so a drop when it is removed may reflect lost references ("that flight") and not lost requirements. The pair is a measurement of one channel in one model, not of structured state in general.
 
 ## Reference conditions
 
@@ -74,6 +89,23 @@ A scored decision is judged by the **last successful `selectFlight` call of that
 
 Every scored turn that needs a selection asks, in the shared system prompt, for a fresh `selectFlight` call, even when the best flight is unchanged. Without that, a strategy that remembers its earlier selection would be tempted to skip the call and lose a point for a reason that has nothing to do with the decision.
 
+### Hard Constraint Satisfaction Rate (HCSR)
+**Decision accuracy** (the primary metric, unchanged) counts a decision only if the selection is eligible **and optimal**. A valid but slightly dearer flight is a different kind of failure from a flight that breaks a mandatory requirement, and the lab reports them apart. HCSR counts a decision as satisfied when the final successful selection exists and meets **every** mandatory constraint, optimal or not.
+
+| Outcome | Accuracy | HCSR |
+| --- | --- | --- |
+| correct (optimal flight) | pass | pass |
+| suboptimal (valid, not optimal) | fail | **pass** |
+| constraint violation | fail | fail |
+| missing selection | fail | fail |
+| invalid selection | fail | fail |
+| model failure (judged, nothing usable) | fail | fail |
+| infrastructure error, cancellation, budget, never reached | unavailable | unavailable |
+
+The denominator is the same set of evaluated decisions as decision accuracy (the failure policy below). Unavailable decisions are never a pass or a failure and are shown apart. Exported counts: evaluated decisions, satisfied, valid but suboptimal, constraint violations, missing selections, invalid selections, model failures, unavailable (and how many of those are infrastructure), and the **conditional optimality rate** (optimal / satisfied, N/A when nothing satisfied the constraints). Always: evaluated = satisfied + violations + missing + invalid + model failures.
+
+**Constraint-level diagnostics** aggregate violations by constraint (`earliestDeparture`, `latestArrival`, `checkedBaggageRequired`, `excludedAirlines`, `cabinClass`, `maximumPrice`, `requiredLayoverAirport`, `minimumLayoverMinutes`, `destination`, and so on). For each constraint: the evaluated decisions in which it was **active**, how many of them made a valid **selection** (only those can be checked), the **violations**, and the violation rate among those selections. One decision can violate several constraints, so the violations do not add up to the number of failing decisions. A missing or invalid selection is never counted as a violation of a specific constraint. A constraint that was never active is not listed, and a decision never counts as satisfying a constraint that did not apply.
+
 ## Action versus textual recommendation
 
 The tool call is the agent's action and is authoritative. The lab never converts a textual recommendation into a selection and never edits the model's output.
@@ -91,6 +123,43 @@ A turn is marked dependent only if a test proves it:
 2. Forgetting at least one retained requirement changes the optimal flights.
 
 A turn that merely refers to the past is not dependent. A turn is marked **not** dependent if the answer is the same in the reference dataset (an example is the turn that revokes the Paris lunch: it checks that a revoked requirement stays revoked). The metadata (`statedNow`, what to retain and since which turn, what to forget, retention distance, challenge type) is derived from the fixture and verified by tests. It is scenario metadata, kept outside every model-facing text, and a test asserts that.
+
+### Strong, weak and independent memory dependence (counterfactual classification)
+The flag above says only that the optimal set changes when the agent knows nothing but the current message. It does not say whether the original answer would survive. Example: with the remembered requirements the optimal set is `[F02]`, without one of them it is `[F02, F16]`. The set changed, but `F02` is optimal either way, so a correct `F02` does not show that anything was retained.
+
+Each scored turn of a scenario with memory metadata is therefore classified by **counterfactual tests** against the flight data (`src/app/scenarios/memory-dependence.ts`, checked by an independent solver in the tests, in every dataset profile):
+
+| Class | Counterfactual optimal set (information forgotten) compared with the real one |
+| --- | --- |
+| **strong** | non-empty and **disjoint**. No flight is optimal both with and without the information. |
+| **weak** | different, but the two sets **overlap**. |
+| **independent** | **unchanged**. |
+| no feasible candidate | empty. Reported apart and **never** counted as strong. |
+| not testable | the retained objective equals the fallback objective, so forgetting it changes nothing observable. Reported apart. |
+
+What is removed, and what never is:
+- Only information stated in an **earlier** turn (`memory.retains`, and a retained objective). A requirement that the current message states itself is never removed. A destination that equals the default route of the system prompt is not memory either.
+- Every retained requirement **on its own**, every **defined group** (the layover airport and the minimum layover are one wish, so they are also removed together), every **pair** of requirements for which neither is strong alone, and **all retained requirements together** (the memoryless baseline, which is the old `dependent` flag).
+- A retained **destination** (it falls back to the default route) and the previous **optimization objective** (it falls back to "cheapest", a modelling choice because the system prompt names no objective) are separate kinds of test. In the shipped scenarios only one turn (`r03`) carries an objective over from an earlier turn, and it is "cheapest", so that test is reported as not testable.
+- The retention distance of every remembered requirement is measured twice: from the turn that **introduced** the current value, and from the **most recent turn that stated it** (a later message that repeats the same value is a reinforcement). Distances count conversation turns, including chat turns. Example: the economy cabin of turn 5 is repeated in turn 7 and needed in turn 8: distance 3 from the introduction, 1 from the last statement.
+
+**Mixed outcomes are not hidden.** One turn can be strong for one requirement and weak for another (`r17`: the 9 AM rule is strong, the checked bag is weak, the cabin is independent). Every test, with the removed information, its source turns, the counterfactual optimal flights and its outcome, is recorded per turn and exported. The turn-level class is the **strongest demonstrated** dependency (strong > weak > independent), and `decidedBy` names the test that determined it.
+
+Results in this repository (scored decisions of the retention scenario, `strong / weak / independent`):
+
+| Length | small dataset | medium dataset | large dataset |
+| --- | --- | --- | --- |
+| short (4 decisions) | 3 / 0 / 1 | 4 / 0 / 0 | 4 / 0 / 0 |
+| medium (11 decisions) | 9 / 1 / 1 | 11 / 0 / 0 | 11 / 0 / 0 |
+| long (21 decisions) | 18 / 2 / 1 | 21 / 0 / 0 | 21 / 0 / 0 |
+
+The two paired variants (`retention-paired-a` and `-b`) have one decision each, strong in every profile. The conference speaker and the controlled-context scenarios declare no memory metadata. Their decisions are reported as **not classified**, and no label is invented for them.
+
+**Metadata that overstates the need for memory.** On the small dataset `r14-early-riser` and `r26-banner-lost` are flagged `dependent: true`, but they are only weakly dependent: without the cabin requirement the optimal set is `[F02, F16]`, which still contains the real answer `F02`. In the medium and large datasets the extra itineraries make both strong. `r04-no-paris` is independent on the small dataset by design (it checks that a revoked requirement stays revoked) and strong on the larger ones. Neither the flights nor the prompts were changed to raise the number of strong decisions. The inspector marks such a turn ("the flag overstates the need for memory").
+
+**What the classification cannot show.** Even strong dependence does not prove that a correct answer involved successful memory retrieval. A model can guess correctly, or use another cue (the tool results, the shape of the question). Strong dependence only proves that an agent without the information cannot be right by construction. The classification is evaluator metadata. It is stored in the result and the exports, shown in the inspector, and never part of a prompt, a tool result, a strategy input or an extraction request (a test scans every request of every condition).
+
+The benchmark reports decision accuracy and hard constraint satisfaction (below) for all evaluated decisions and for each class, with raw counts next to the percentages.
 
 ## Provider caching limitations
 
@@ -119,6 +188,21 @@ All figures come from the `usageMetadata` of the API. Nothing is estimated from 
 - Observation behind these rules: in one real benchmark (247 requests, all 140 requests with tool use carried `candidatesTokenCount`, 157 of the 247 requests carried no `cachedContentTokenCount`). The lab treats that as one observation, not as a guarantee.
 
 Totals include strategy overhead requests, failed attempts that returned usage and rolled-back turns.
+
+### Scored and unscored resource accounting
+
+Production strategies process **every** turn of a scenario. The two controls start every scored turn in a fresh session and **skip the unscored (chat) turns on purpose**. A total over the whole conversation therefore compares different amounts of work. A real medium-length retention benchmark showed it: the five strategies executed 15 turns each, the two controls 11.
+
+Every run records the turn counts (planned, executed, executed scored, executed unscored, skipped, and of the skipped ones how many a control skipped on purpose and how many the run never reached) and the resource use for three views: **all executed turns**, **scored turns only** and **unscored turns only**. For each view: input, reported cached, output, thinking and total tokens, model requests, tool calls, `searchFlights` calls, cumulative model latency and the estimated cost with its completeness flag.
+
+Rules:
+
+- A turn is **executed** when at least one attempt was made. A skipped turn is not an executed turn with zero cost. It is in no total, and a control's "unscored turns" view is empty (a dash), not zero.
+- **Overhead belongs to the turn that triggered it.** A state extraction or summary request made before a scored turn counts as scored work, and one made before a chat turn counts as unscored work. Retries and failed attempts count for their turn.
+- The three views use the missing-metadata and incomplete-cost rules above: unknown stays null, a cost with unpriced requests is a lower bound and says so, and no unknown cost is replaced by zero. Full conversation = scored + unscored, and equals the totals of the earlier phases.
+- Efficiency: total conversation tokens, scored-turn tokens, unscored-turn tokens, total and scored-turn cost, and tokens and cost **per correct decision** over the full conversation and over the scored turns. Each is unavailable when there is no correct decision or the total is unknown.
+
+**What the scored-turn view does not do.** It does not isolate the cost of decision making. Unscored turns still shape the context of later scored requests: a full history carries them, a summary and an extracted state are built from them, and the overhead before a scored turn can depend on what was said in the chat turns before it. A strategy that is cheap on scored turns only may be paying in the unscored ones. The UI and the exports say so.
 
 ## Failure policy
 
@@ -162,7 +246,7 @@ An export records: application version, export schema version, scenario and data
 - The model is not made deterministic. Temperature, seed and thinking use provider defaults unless set. Repetitions are the way to see variation.
 - The dataset uses trigonometric functions for flight times. ECMAScript lets engines differ in the last digit. The fingerprint is in every export and a test pins it. It has been checked on one engine (V8).
 - Hashes are 53-bit fingerprints for comparing files. They are not security primitives.
-- The exports carry the application version. They do not carry a source commit.
+- **Source revision.** Exports carry the application version, the **git commit SHA**, whether the working tree had uncommitted changes (`workingTreeDirty`), whether the clone was shallow, and the installed **Google Gen AI SDK version**. They are captured at build time by `scripts/build-info.mjs` (an npm `pre` script of `start`, `build`, `test` and `watch`), written to `src/app/shared/build-info.generated.ts`, which is ignored by git, so building never leaves a tracked change. The script is plain Node, uses only local `git` commands (no network), and works on Windows, Linux and macOS. When something cannot be obtained (git is not installed, the project was downloaded as a ZIP, the project sits inside a different repository, the repository has no commit, `node_modules` is missing) the value is the explicit string `unavailable`, and the build still succeeds. If the generated file is missing altogether (for instance `ng build` was run directly), `tsconfig.json` `paths` falls back to a file in which every value is `unavailable`. A static deployment carries whatever was captured when it was built. No absolute path, remote, author, e-mail address or environment value is ever recorded. A result with `workingTreeDirty: true` was produced by code that is not in the recorded commit: for a published result, commit first.
 
 ## Limitations of the conclusions
 
@@ -175,3 +259,8 @@ An export records: application version, export schema version, scenario and data
 - Latency is the sum of request latencies on a shared network and service. It is not a controlled measurement.
 - Cost depends on provider caching that the experimenter cannot control.
 - The scenarios are fictional and tidy. Real tools are noisier.
+- The counterfactual classes describe the **task**, not the model. Strong dependence means that a memoryless agent cannot be right by construction. It does not show that a correct answer used memory. Weak and independent decisions can be answered correctly without any retention. Arbitrary subsets of retained requirements are not enumerated (single requirements, defined groups, qualifying pairs and the full set are), so a dependence that only appears for three requirements together is seen only through the full-set test.
+- Scored-turn accounting is a view, not an isolation of decision cost (see above). Controls and strategies still do different amounts of work per scored turn.
+- Hard constraint satisfaction says how often a mandatory requirement was respected, not how good the choice was. A condition can have a high rate and a low optimal rate, and the reverse is impossible by construction.
+- The Structured State ablation changes one channel in one model with one extraction prompt. It is not evidence about structured memory in general.
+- A result from a build with workingTreeDirty: true cannot be reproduced from its recorded commit.

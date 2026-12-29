@@ -49,6 +49,11 @@ interface Step {
   readonly says?: FlightConstraints;
   /** The objective this message states. Defaults to the objective of the turn. */
   readonly saysObjective?: OptimizationObjective;
+  /**
+   * Set when this message does NOT state its objective and the agent must carry it over: the turn that
+   * last stated it. Absent when the message states the objective itself.
+   */
+  readonly objectiveFrom?: string;
   readonly expected?: string[];
   readonly scored: boolean;
   readonly dependent?: boolean;
@@ -109,6 +114,7 @@ const STEPS: readonly Step[] = [
     },
     says: { cabinClass: 'business' },
     objective: 'cheapest',
+    objectiveFrom: 'r02-paris-lunch',
     expected: flights('F12'),
     scored: true,
     dependent: true,
@@ -474,7 +480,9 @@ const IGNORED: readonly ConstraintKey[] = ['origin', 'date'];
  *  - retains: every active requirement the message does not state, with the turn that last set it.
  *  - forgets: every requirement that was active before this message and is not active now.
  */
-function deriveMemory(index: number): Pick<MemoryMeta, 'retains' | 'forgets'> {
+function deriveMemory(
+  index: number,
+): Pick<MemoryMeta, 'retains' | 'forgets' | 'retainedObjective'> {
   const step = STEPS[index];
   const says = step.says ?? {};
   const before = index > 0 ? STEPS[index - 1].active : {};
@@ -490,12 +498,29 @@ function deriveMemory(index: number): Pick<MemoryMeta, 'retains' | 'forgets'> {
       ) {
         introducedAt--;
       }
-      return { constraint, introducedIn: STEPS[introducedAt].id };
+      // Later messages that repeated the same value. They do not change the requirement, but they are
+      // the most recent time the traveller said it.
+      const reinforcedIn = STEPS.slice(introducedAt + 1, index)
+        .filter((s) => constraint in (s.says ?? {}))
+        .map((s) => s.id);
+      return {
+        constraint,
+        introducedIn: STEPS[introducedAt].id,
+        lastStatedIn: reinforcedIn.at(-1) ?? STEPS[introducedAt].id,
+        reinforcedIn,
+      };
     });
   const forgets = keys(before)
     .filter((k) => !(k in step.active))
     .map((constraint) => ({ constraint, revokedIn: step.id }));
-  return { retains, forgets };
+  const retainedObjective = step.objectiveFrom
+    ? {
+        objective: step.objective,
+        introducedIn: step.objectiveFrom,
+        lastStatedIn: step.objectiveFrom,
+      }
+    : undefined;
+  return { retains, forgets, ...(retainedObjective && { retainedObjective }) };
 }
 
 function toTurn(step: Step, index: number): ScenarioTurn {

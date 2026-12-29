@@ -103,21 +103,20 @@ describe('Benchmark mode UI', () => {
     const fixture = await seededApp();
     const el: HTMLElement = fixture.nativeElement;
     const table = el.querySelector('app-results-table')!;
+    // The main table keeps to the primary metrics. Secondary ones are in the expandable details.
     for (const column of [
       'Strategy',
-      'Decision accuracy',
-      'Input tokens',
-      'Reported cached input %',
-      'Output tokens',
+      'Decision accuracy (optimal)',
+      'Hard constraints satisfied',
       'Total tokens',
-      'LLM requests',
-      'Tool calls',
+      'Reported cached input %',
+      'Model requests',
       'Latency',
       'Est. cost',
-      'Cost / correct',
     ]) {
       expect(table.textContent).toContain(column);
     }
+    expect(table.querySelectorAll('section')[0].querySelectorAll('thead th')).toHaveLength(9);
     expect(table.textContent).toContain('Full history');
     expect(table.textContent).toContain('Control conditions');
     expect(table.textContent).toContain('Informed reference');
@@ -126,6 +125,18 @@ describe('Benchmark mode UI', () => {
     (table.querySelector('.bm-link') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(table.textContent).toMatch(/run-\d/);
+    for (const secondary of [
+      'Input tokens',
+      'Output tokens',
+      'Thinking tokens',
+      'Tool calls',
+      'Scored turns',
+      'Unscored turns',
+      'Violations by constraint',
+      'per correct decision',
+    ]) {
+      expect(table.textContent).toContain(secondary);
+    }
   });
 
   it('never shows an incomplete run as an ordinary perfect result', async () => {

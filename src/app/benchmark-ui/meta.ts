@@ -17,8 +17,21 @@ const STYLES: Record<
 
 export type Marker = (typeof STYLES)[string]['marker'];
 
+/** A configuration that differs from the defaults (the id contains #) is drawn lighter, with its own marker. */
+const VARIANT_STYLES: Record<string, { color: string; marker: Marker }> = {
+  'structured-state': { color: '#d8b4fe', marker: 'diamond' },
+};
+
 export function strategyStyle(id: string) {
-  return STYLES[id] ?? { color: '#e8ecf8', marker: 'circle' as Marker };
+  const exact = STYLES[id];
+  if (exact) {
+    return exact;
+  }
+  const base = id.split('#')[0];
+  if (id.includes('#') && STYLES[base]) {
+    return VARIANT_STYLES[base] ?? { color: '#e8ecf8', marker: 'square' as Marker };
+  }
+  return { color: '#e8ecf8', marker: 'circle' as Marker };
 }
 
 /** Text, symbol and color for each outcome. The text is always shown, so color is never the only signal. */

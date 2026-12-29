@@ -9,10 +9,14 @@ import { BenchmarkStore, type ExportKind } from '../state/benchmark.store';
         <h2>Export</h2>
         <p class="hint">
           Every export contains the configuration, versions and fingerprints (application, export
-          schema, scenario, dataset, system prompt, tool declarations), the search result ordering,
-          the planned and actual execution order, seeds, timestamps, the pricing configuration, the
-          cache interpretation policy, completion status and errors. They never contain your API
-          key. They do contain the expected answers, so keep them out of any agent prompt.
+          schema, scenario, dataset, system prompt, tool declarations), the source revision (git
+          commit, uncommitted changes, SDK version; "unavailable" when not known), the exact
+          configuration of every condition, resource use for the full conversation, the scored turns
+          and the unscored turns, hard constraint metrics, counterfactual memory classifications,
+          the search result ordering, the planned and actual execution order, seeds, timestamps, the
+          pricing configuration, the cache interpretation policy, completion status and errors. They
+          never contain your API key. They do contain the expected answers, so keep them out of any
+          agent prompt.
         </p>
         <div class="bm-actions">
           @for (b of buttons; track b.kind) {

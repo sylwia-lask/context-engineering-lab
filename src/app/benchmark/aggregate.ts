@@ -1,3 +1,15 @@
+import {
+  combineAccounting,
+  efficiencyOf,
+  type Efficiency,
+  type ResourceAccounting,
+} from './accounting';
+import {
+  mergeHardConstraintMetrics,
+  mergeMemoryBreakdowns,
+  type HardConstraintMetrics,
+  type MemoryBreakdown,
+} from './decision-quality';
 import { mean, stdev } from './stats';
 import type { BenchmarkResult, RunRecord } from './types';
 import { combineTotals, type UsageTotals } from './usage-totals';
@@ -36,7 +48,12 @@ export interface Reliability {
 }
 
 export interface StrategySummary {
+  /** The strategy implementation. Several summaries can share it (the Structured State ablation). */
   readonly strategyId: string;
+  /** The identity of this condition. Unique among the summaries of one benchmark. */
+  readonly configId: string;
+  /** The complete settings of the configuration. */
+  readonly settings: Readonly<Record<string, number>>;
   readonly strategyName: string;
   readonly condition: RunRecord['condition'];
   readonly isReference: boolean;
@@ -70,6 +87,18 @@ export interface StrategySummary {
   /** Totals of ALL runs, incomplete ones included: what the condition actually consumed. */
   readonly totalsAllRuns: UsageTotals;
   readonly usageIncomplete: boolean;
+  /** Scored, unscored and full-conversation totals of COMPLETE runs, pooled, with the turn counts. */
+  readonly accounting: ResourceAccounting;
+  /** The same for ALL runs. */
+  readonly accountingAllRuns: ResourceAccounting;
+  /** Pooled efficiency of COMPLETE runs: ratios of sums over the pooled correct decisions. */
+  readonly efficiency: Efficiency;
+  /** Hard constraint satisfaction of COMPLETE runs, pooled, with constraint-level diagnostics. */
+  readonly hardConstraints: HardConstraintMetrics;
+  /** Hard constraint satisfaction over ALL runs: what the reliability table shows. */
+  readonly hardConstraintsAllRuns: HardConstraintMetrics;
+  /** Accuracy by counterfactual memory dependence, COMPLETE runs, pooled. */
+  readonly memoryBreakdown: MemoryBreakdown;
 }
 
 const spread = (values: readonly (number | null)[]): Spread => ({
@@ -137,15 +166,38 @@ function pooledTokens(m: readonly RunRecord['metrics'][]): number | null {
   return correct > 0 && tokens !== null ? tokens / correct : null;
 }
 
-/** One summary per condition, in the order the conditions first ran. */
+/**
+ * One summary per condition, in the order the conditions first ran. A condition is a configuration
+ * (configId), not a strategy: two configurations of one strategy get two summaries.
+ */
 export function summarizeStrategies(result: BenchmarkResult): StrategySummary[] {
-  const ids = [...new Set(result.runs.map((r) => r.strategyId))];
+  const ids = [...new Set(result.runs.map((r) => r.configId))];
   return ids.map((id) => {
-    const runs = result.runs.filter((r) => r.strategyId === id);
+    const runs = result.runs.filter((r) => r.configId === id);
     const complete = runs.filter((r) => r.metrics.complete);
     const m = complete.map((r) => r.metrics);
+    const accounting = combineAccounting(
+      m.map((x) => x.accounting),
+      result.config.pricing,
+    );
     return {
-      strategyId: id,
+      strategyId: runs[0].strategyId,
+      configId: id,
+      settings: runs[0].strategySettings,
+      accounting,
+      accountingAllRuns: combineAccounting(
+        runs.map((r) => r.metrics.accounting),
+        result.config.pricing,
+      ),
+      efficiency: efficiencyOf(
+        accounting,
+        m.reduce((n, x) => n + x.correctDecisions, 0),
+      ),
+      hardConstraints: mergeHardConstraintMetrics(m.map((x) => x.hardConstraints)),
+      hardConstraintsAllRuns: mergeHardConstraintMetrics(
+        runs.map((r) => r.metrics.hardConstraints),
+      ),
+      memoryBreakdown: mergeMemoryBreakdowns(m.map((x) => x.memoryBreakdown)),
       strategyName: runs[0].strategyName,
       condition: runs[0].condition,
       isReference: runs[0].isReference,
