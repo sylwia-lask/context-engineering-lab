@@ -15,6 +15,14 @@ import { stableHash } from './snapshot-store';
  */
 export const SYSTEM_PROMPT_VERSION = '2.0.0';
 
+/**
+ * The task defaults that the base system prompt below states for Steve: the route and the date that
+ * apply unless the traveller says otherwise. They are the only task knowledge that the hybrid
+ * architectures receive besides general travel concepts, because without a tool-using agent nobody
+ * else would tell the solver where to search. A test keeps these constants and the prompt in step.
+ */
+export const TASK_DEFAULTS = { origin: 'GDN', destination: 'BCN', date: '2027-06-12' } as const;
+
 export type SystemPromptVariant = 'default' | 'requirement-list';
 
 export const SYSTEM_PROMPT_VARIANTS: readonly SystemPromptVariant[] = [

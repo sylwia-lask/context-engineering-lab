@@ -1,8 +1,19 @@
 import { strategyDefinition } from '../agent/strategies';
 import { scenarioById } from '../scenarios';
-import { isControl, type BenchmarkConfig } from './types';
+import { activeModels } from './experiment';
+import { planOrder } from './order';
+import { isContextStrategy, isControl, type BenchmarkConfig } from './types';
 
 export interface BenchmarkEstimate {
+  /** Active models. 1 unless model comparison is enabled. */
+  readonly activeModels: number;
+  /** Selected conditions (strategy configurations, controls, hybrid architectures) per model. */
+  readonly conditionsPerModel: number;
+  /** Experimental cells: active models x conditions. */
+  readonly cells: number;
+  readonly repetitions: number;
+  /** Repetitions that make one complete balanced block (1 when the order is not counterbalanced). */
+  readonly repetitionsForBalancedBlock: number;
   readonly runs: number;
   /** Conversation turns that will be sent to an agent across all runs. */
   readonly conversationTurns: number;
@@ -22,6 +33,7 @@ export function estimateBenchmark(config: BenchmarkConfig): BenchmarkEstimate {
   });
   const turns = scenario.turns.length;
   const scored = scenario.turns.filter((t) => t.scored).length;
+  const models = activeModels(config).length;
   let conversationTurns = 0;
   let minRequests = 0;
   let maxRequests = 0;
@@ -30,16 +42,32 @@ export function estimateBenchmark(config: BenchmarkConfig): BenchmarkEstimate {
     // Overhead: structured state asks once per turn, summarization at most once per turn.
     const overhead =
       selection.id === 'structured-state' ? 1 : selection.id === 'summarization' ? 1 : 0;
-    if (!isControl(selection.id)) {
+    if (isContextStrategy(selection.id)) {
       strategyDefinition(selection.id); // throws for an unknown strategy
     }
-    conversationTurns += perRun * config.repetitions;
+    if (!isContextStrategy(selection.id) && !isControl(selection.id)) {
+      // A hybrid architecture sends exactly one extraction request per turn and has no tool loop.
+      conversationTurns += perRun * config.repetitions * models;
+      minRequests += perRun * config.repetitions * models;
+      maxRequests += perRun * config.repetitions * models;
+      continue;
+    }
+    conversationTurns += perRun * config.repetitions * models;
     minRequests +=
-      (perRun + (selection.id === 'structured-state' ? perRun : 0)) * config.repetitions;
-    maxRequests += perRun * (config.maxRequestsPerTurn + overhead) * config.repetitions;
+      (perRun + (selection.id === 'structured-state' ? perRun : 0)) * config.repetitions * models;
+    maxRequests += perRun * (config.maxRequestsPerTurn + overhead) * config.repetitions * models;
   }
+  const cells = config.strategies.length * models;
   return {
-    runs: config.strategies.length * config.repetitions,
+    activeModels: models,
+    conditionsPerModel: config.strategies.length,
+    cells,
+    repetitions: config.repetitions,
+    repetitionsForBalancedBlock:
+      config.order === 'counterbalanced' && cells > 1
+        ? planOrder({ ...config, repetitions: 1 }).rotations
+        : 1,
+    runs: cells * config.repetitions,
     conversationTurns,
     scoredTurns: scored,
     minRequests,

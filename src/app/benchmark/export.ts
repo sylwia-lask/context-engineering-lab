@@ -69,6 +69,8 @@ function header(result: BenchmarkResult, kind: string, options: ExportOptions) {
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     config: result.config,
+    modelComparison: result.modelComparison,
+    pricingPlan: result.pricingPlan,
     provenance: result.provenance,
     versions: result.versions,
     executionOrder: result.executionOrder,
@@ -85,7 +87,7 @@ function header(result: BenchmarkResult, kind: string, options: ExportOptions) {
       hardConstraintSatisfaction:
         'Satisfied when the final successful selection exists and meets every mandatory constraint, optimal or not. Same evaluated denominator as decision accuracy.',
       compatibility:
-        'Schema 3 adds configId, resource accounting by scored and unscored turns, hard constraint metrics, counterfactual memory analysis, and build provenance. Fields of schema 2 keep their names and meaning. The strategy settings of Structured State now include includePreviousAssistantResponse.',
+        'Schema 4 adds the experimental cell (model, architecture, condition): modelComparison, pricingPlan (frozen per-model prices), cellId, model, modelVersions and architecture on every run and condition, and hybrid turn details. Schema 3 fields keep their names and meaning. Breaking changes: schemaVersion is 4; config gains compareModels, comparisonModels and pricingByModel; summaries group by cellId (identical to configId when one model is active); executionOrder entries gain model, architecture and cellId; the runs CSV column "model" is now the model of the run and "pricing_config" the prices of that run model; the strategies CSV has one row per cell. A benchmark without model comparison has exactly one active model and one cell per condition.',
     },
   };
 }
@@ -103,10 +105,16 @@ const runHeader = ({ turns, requests, ...rest }: RunRecord) => rest;
 
 function strategyBrief(s: StrategySummary) {
   return {
+    cellId: s.cellId,
+    model: s.model,
+    architecture: s.architecture,
+    modelVersions: s.modelVersions,
+    modelVersionDiffers: s.modelVersionDiffers,
     strategyId: s.strategyId,
     configId: s.configId,
     settings: s.settings,
     strategyName: s.strategyName,
+    conditionName: s.conditionName,
     condition: s.condition,
     isReference: s.isReference,
     reliability: s.reliability,
@@ -445,13 +453,16 @@ function qualityCells(h: HardConstraintMetrics, b: MemoryBreakdown): unknown[] {
   ];
 }
 
-function context(result: BenchmarkResult) {
+function context(result: BenchmarkResult, model: string = result.modelComparison.primaryModel) {
   const c = result.config;
   const p = result.provenance;
+  const plan = result.pricingPlan.models[model];
   return {
     header: [
       'app_version',
       'export_schema_version',
+      'model_comparison_enabled',
+      'active_models',
       'model',
       'dataset_version',
       'dataset_seed',
@@ -473,12 +484,18 @@ function context(result: BenchmarkResult) {
       'genai_sdk_version',
       'generation_settings_configured',
       'pricing_config',
+      'pricing_preset_id',
+      'pricing_source',
+      'pricing_schedule_differs_from_applicable',
+      'pricing_start_date',
       'cache_interpretation',
     ],
     cells: [
       p.appVersion,
       p.exportSchemaVersion,
-      c.model,
+      result.modelComparison.enabled,
+      result.modelComparison.activeModels.join(';'),
+      model,
       result.versions.datasetVersion,
       result.versions.datasetSeed,
       result.versions.datasetFingerprint,
@@ -498,7 +515,11 @@ function context(result: BenchmarkResult) {
       p.build.workingTreeDirty,
       p.build.genaiSdkVersion,
       c.generation,
-      c.pricing,
+      plan?.estimate ?? null,
+      plan?.estimatePresetId ?? null,
+      plan?.estimateSource ?? null,
+      plan?.differsFromApplicable ?? null,
+      result.pricingPlan.startDate,
       'reported-cached-over-all-input-v1',
     ] as unknown[],
   };
@@ -506,7 +527,7 @@ function context(result: BenchmarkResult) {
 
 /** One row per run, with the full configuration, so a run can be analysed on its own. */
 export function exportRunsCsv(result: BenchmarkResult): string {
-  const ctx = context(result);
+  const ctx = context(result); // the column names are the same for every model
   const header = [
     'run_id',
     'execution_position',
@@ -514,6 +535,10 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     'position_in_repetition',
     'strategy_id',
     'config_id',
+    'cell_id',
+    'architecture',
+    'requested_model_id',
+    'returned_model_versions',
     'strategy_name',
     'condition',
     'is_control',
@@ -554,6 +579,10 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     r.positionInRepetition,
     r.strategyId,
     r.configId,
+    r.cellId,
+    r.architecture,
+    r.model,
+    r.modelVersions.join(';'),
     r.strategyName,
     r.condition,
     r.isReference,
@@ -561,7 +590,7 @@ export function exportRunsCsv(result: BenchmarkResult): string {
     r.strategySettings['includePreviousAssistantResponse'] === undefined
       ? null
       : r.strategySettings['includePreviousAssistantResponse'] === 1,
-    ...ctx.cells,
+    ...context(result, r.model).cells,
     r.searchOrder.seed,
     r.status,
     r.metrics.complete,
@@ -599,6 +628,9 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
     'repetition',
     'strategy_id',
     'config_id',
+    'cell_id',
+    'architecture',
+    'model',
     'condition',
     'turn_index',
     'turn_id',
@@ -643,6 +675,21 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
     'state_mismatch_fields',
     'duration_ms',
     'error',
+    'hybrid_selection_requested',
+    'hybrid_selection_intent_correct',
+    'hybrid_outcome',
+    'hybrid_candidates_retrieved',
+    'hybrid_eligible_candidates',
+    'hybrid_objective',
+    'hybrid_objective_defaulted',
+    'hybrid_model_latency_ms',
+    'hybrid_local_computation_ms',
+    'hybrid_local_operations',
+    'extraction_missing',
+    'extraction_obsolete_retained',
+    'extraction_wrong_value',
+    'extraction_unexpected',
+    'extraction_objective_mismatch',
     ...TOTAL_HEADER,
   ];
   const rows = result.runs.flatMap((run) =>
@@ -651,6 +698,9 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
       run.repetition,
       run.strategyId,
       run.configId,
+      run.cellId,
+      run.architecture,
+      run.model,
       run.condition,
       t.index + 1,
       t.turnId,
@@ -695,6 +745,23 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
       t.stateMismatches?.map((m) => m.field).join(';'),
       Math.round(t.durationMs),
       t.error,
+      t.hybrid?.selectionRequested,
+      t.extractionDiagnostics?.selectionIntent.correct,
+      t.hybrid?.outcome,
+      t.hybrid?.candidatesRetrieved,
+      t.hybrid?.eligibleCandidates,
+      t.hybrid?.objective,
+      t.hybrid?.objectiveDefaulted,
+      t.hybrid?.modelLatencyMs === null || t.hybrid === null
+        ? null
+        : Math.round(t.hybrid.modelLatencyMs),
+      t.hybrid ? Math.round(t.hybrid.localComputationMs) : null,
+      t.hybrid?.localOperations.map((o) => o.name).join(';'),
+      t.extractionDiagnostics?.counts.missing,
+      t.extractionDiagnostics?.counts['obsolete-retained'],
+      t.extractionDiagnostics?.counts['wrong-value'],
+      t.extractionDiagnostics?.counts.unexpected,
+      t.extractionDiagnostics?.counts.objective,
       ...totalCells(t.metrics),
     ]),
   );
@@ -704,10 +771,18 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
 /** One row per condition. Ranking figures use complete runs only. Reliability uses every run. */
 export function exportStrategiesCsv(result: BenchmarkResult): string {
   const header = [
+    'cell_id',
+    'model',
+    'architecture',
+    'returned_model_versions',
+    'model_version_differs',
+    'pricing_preset_id',
+    'pricing_schedule_differs_from_applicable',
     'strategy_id',
     'config_id',
     'strategy_settings',
     'strategy_name',
+    'condition_name',
     'condition',
     'is_control',
     'runs',
@@ -749,10 +824,18 @@ export function exportStrategiesCsv(result: BenchmarkResult): string {
     ...QUALITY_HEADER.map((h) => `complete_runs_${h}`),
   ];
   const rows = summarizeStrategies(result).map((s) => [
+    s.cellId,
+    s.model,
+    s.architecture,
+    s.modelVersions.join(';'),
+    s.modelVersionDiffers,
+    result.pricingPlan.models[s.model]?.estimatePresetId ?? null,
+    result.pricingPlan.models[s.model]?.differsFromApplicable ?? null,
     s.strategyId,
     s.configId,
     s.settings,
     s.strategyName,
+    s.conditionName,
     s.condition,
     s.isReference,
     s.runs.length,

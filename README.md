@@ -6,7 +6,7 @@ An interactive lab for watching what happens to an AI agent's context, token usa
 
 You chat with **Steve**, a deliberately simple travel agent working for an indecisive conference speaker. A **Context Inspector** shows every request sent to Gemini: the exact context, the raw response and the usage metadata the API returned.
 
-The app is also a reproducible experiment. It compares five **context management strategies** and two **control conditions** on scripted conversations, scores every decision against deterministic ground truth (no LLM judge), and exports the raw measurements.
+The app is also a reproducible experiment. It compares five **context management strategies** and two **control conditions** on scripted conversations, scores every decision against deterministic ground truth (no LLM judge), and exports the raw measurements. The default workflow is a single-model benchmark. Two optional extensions are off unless you turn them on, and they are independent of each other: **model comparison** (run the same experiment with several models) and **hybrid architectures** (the model interprets the requirements, TypeScript selects the flight).
 
 > **Research questions:** how do context management strategies affect (1) token consumption, latency and decisions that are disturbed by obsolete material, and (2) the retention of requirements stated many turns earlier? Nothing in the app assumes a particular strategy wins. Unexpected results are results.
 
@@ -30,7 +30,7 @@ npm run build      # production build in dist/context-engineering-lab/browser
 npm test           # unit tests (Vitest). They use a mock model and never call the API.
 ```
 
-`npm start`, `npm run build`, `npm test` and `npm run watch` first run `scripts/build-info.mjs`, which records the git commit, whether the working tree has uncommitted changes, the application version and the installed Google Gen AI SDK version for the exports. It needs no network, does not fail the build when git is missing (a ZIP download, a shallow clone, a static deployment) and writes an ignored file, so it never leaves a tracked change. Missing values are the explicit string `unavailable`. The header shows the version and short revision, for example `v0.4.0 · 1a2b3c4`. Experiments that you publish should come from a **committed** tree (`+dirty` in the header means they would not).
+`npm start`, `npm run build`, `npm test` and `npm run watch` first run `scripts/build-info.mjs`, which records the git commit, whether the working tree has uncommitted changes, the application version and the installed Google Gen AI SDK version for the exports. It needs no network, does not fail the build when git is missing (a ZIP download, a shallow clone, a static deployment) and writes an ignored file, so it never leaves a tracked change. Missing values are the explicit string `unavailable`. The header shows the version and short revision, for example `v0.5.0 · 1a2b3c4`. Experiments that you publish should come from a **committed** tree (`+dirty` in the header means they would not).
 
 For running experiments (smoke test, retention, interference, controlled context length, the Structured State ablation), see [EXPERIMENTS.md](EXPERIMENTS.md).
 
@@ -51,7 +51,9 @@ How the key is handled:
 
 ## The model
 
-The default is `gemini-3.5-flash-lite`, the inexpensive stable Flash-Lite model in the [official model list](https://ai.google.dev/gemini-api/docs/models). Pick another from the header list or type any model ID. Each request records the model it used. In a benchmark every condition uses the same model and the same generation settings.
+The default is `gemini-3.5-flash-lite`, the inexpensive stable Flash-Lite model in the [official model list](https://ai.google.dev/gemini-api/docs/models). Pick another from the header list or type any model ID. `gemini-3.8-flash` is a supported model too: select it in the header and use it alone, in Playground or Benchmark, with no further setup. Each request records the model it used, and the model version the provider reports for the response when it reports one. **A benchmark uses one model, the one in the header, unless you turn on [Compare models](#optional-compare-models).** Every condition uses the same generation settings.
+
+What the app knows about a model (the thinking levels it accepts, deprecated settings) comes from the official documentation (`agent/model-capabilities.ts`). Gemini 3.8 Flash accepts the thinking levels low, medium and high and rejects `minimal`: the app tells you before the benchmark starts and never rewrites the setting. Temperature and the thinking budget are documented as deprecated for the Gemini 3.5 and later models. They are still sent exactly as you configured them, with a warning. A model that the app does not know is not restricted at all. The provider's own defaults can differ between models (for instance the default thinking level), and the app never claims that they are identical.
 
 Generation settings are **provider defaults unless you set them**. The setup offers temperature, a thinking level (Gemini 3) and a thinking budget. Only a setting that you chose is sent, and exports list exactly those. The app does not force a temperature and does not make the model deterministic.
 
@@ -79,6 +81,17 @@ The state and summary are written by the model, never by the evaluation layer, a
 
 **Structured state ablation.** The previous answer is a second information channel. The setting `includePreviousAssistantResponse` (default on, the behaviour of earlier versions) turns it off, and the setup offers **Compare both (two conditions)**. The two configurations run as separate conditions of one benchmark, named *Structured state + previous response* and *Structured state only*, with separate runs, rows, chart series and exports (identity `structured-state` and `structured-state#includePreviousAssistantResponse=0`). Everything else is identical: the extraction request, the system prompt, the tools and the evaluation. See [METHODOLOGY.md](METHODOLOGY.md#structured-state-ablation-includepreviousassistantresponse).
 
+### Optional: hybrid decision architectures
+
+Two more conditions are available in Benchmark mode, **off by default**. They are not context strategies and not controls. They are a separate family in which the model only **interprets** the travel requirements and deterministic TypeScript **searches, filters and selects** the flight. See [METHODOLOGY.md](METHODOLOGY.md#hybrid-decision-architectures) before comparing them with strategies A to E.
+
+| Architecture                                       | What the model sees in its single request per turn                                                                                                                                            |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **F. Full history + deterministic selection**      | The earlier conversation as text (your messages and the previous deterministic answers) and the latest message. It rebuilds the requirements every turn. No previous extraction is passed on. |
+| **G. Incremental state + deterministic selection** | The previous extracted requirements and the latest message, laid out exactly as Structured State lays them out. No conversation and no previous answer.                                       |
+
+The model never receives a flight, never ranks flights and never produces a flight ID. It returns a schema-constrained set of requirements plus `selectionRequested`, its own reading of whether the message asks for a flight. The scenario's scored flag is never used for that. After strict validation, one shared solver (`agent/hybrid/solver.ts`) applies every hard constraint, ranks the eligible flights by the extracted objective (cheapest by default when none was extracted, and the result says so), breaks ties by price, duration and flight ID, and returns no selection when nothing is eligible. The selection goes through the same `selectFlight` path that the evaluation reads. The reply is generated by code. They run on every turn, scored or not, and need exactly one model request per ordinary turn. Both can run alone with a single model, with or without model comparison.
+
 ### Control conditions
 
 Two controls run next to the strategies. They are not context strategies and are never ranked. Neither is a bound that a strategy must stay below.
@@ -87,6 +100,8 @@ Two controls run next to the strategies. They are not context strategies and are
 - **Current message only.** Every scored turn starts a new session with the base system prompt, the standard tools, the original user message and that turn's own tool calls, and nothing else. It is the stateless baseline: it shows how far a scenario can be solved without memory.
 
 ## Benchmark mode
+
+The simple workflow is a **single-model benchmark**: pick a model in the header, select one or more strategies, press Start. Model comparison and hybrid architectures are optional extensions that you can ignore (see [Optional: Compare models](#optional-compare-models)).
 
 Switch with **Benchmark** in the header. Configure:
 
@@ -105,6 +120,16 @@ Before you start, the app shows the number of conversation turns and the possibl
 Every run starts with a fresh agent, an empty history and empty strategy state. Runs are sequential. Within each repetition every condition runs once. Counterbalancing uses a balanced Latin square (Williams design), so each condition takes each position equally often and follows each other condition equally often. That is balanced only when the number of repetitions is a multiple of the number of rotations. The app tells you when it is not. The app never adds random prefixes or otherwise tries to defeat caching.
 
 > **Provider caching is shared.** Gemini implicit caching is project wide and best effort. Runs, repetitions and strategies can share cache entries, and a fresh application session is **not** a cold cache. Cached tokens, cost and latency depend on prompt size, prefix stability and run order as well as on the strategy. The app records the order, the timestamps and what the API reports, and does not claim isolation.
+
+### Optional: Compare models
+
+Tick **Compare models** in the Benchmark setup (unchecked by default) to run the same experiment with several models. The header model becomes the first model. Add other models with one click (Gemini 3.8 Flash is offered first) or type any model ID. Duplicates are refused, and a comparison needs at least two distinct models. Nothing starts until you press Start, and the run panel then also shows the active models, the conditions per model, the experimental cells, the planned runs, the repetitions a balanced block needs and the applicable prices of each model. Enabling a comparison multiplies the requests and the cost.
+
+- With the box unticked, additional models that you configured earlier take no part in execution, estimates, limits, rotations, results or exports. Ticking it again brings them back. Toggling it changes nothing else in the setup.
+- The benchmark is the product of **active models x selected conditions x repetitions**. Each run uses one model for every request, including summarization and state extraction. Order policies work over the complete cells (a Williams design over models x conditions). Limits and the spend limit apply to the whole benchmark, with each model's own prices.
+- Generation settings are shared and are checked against every active model before the start.
+- Results gain a **Model comparison** section (only when several models ran) with two perspectives: _within a model_ (strategies and architectures) and _across models_ (the same condition under each model). There is no single ranking. A focus filter hides cells without rerunning anything. Controls stay apart.
+- A response whose reported model version differs from the requested ID is flagged.
 
 ### Failures
 
@@ -142,7 +167,16 @@ Metrics use only the `usageMetadata` Gemini returns. Nothing is estimated from t
 
 Costs are estimates from list prices per million tokens (uncached input, cached input, output, and optionally a separate thinking price). They are not bills. Free-tier use is not free inference, so the estimate always uses paid list prices.
 
-Presets exist only where the official page was checked: `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` (Standard tier, paid, text input, checked 2026-12-29 at <https://ai.google.dev/gemini-api/docs/pricing>). Each preset records its source and date. For any other model, enter the prices by hand.
+Presets exist only where the official page was checked: `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` (Standard tier, paid, text input, checked 2026-12-29 at <https://ai.google.dev/gemini-api/docs/pricing>) and `gemini-3.8-flash` (below). Each preset records its model, tier, prices, the dates it applies, its source URL, the date it was verified and a stable ID. For any other model, enter the prices by hand.
+
+`gemini-3.8-flash` has two price schedules (Standard, paid, text, USD per 1M tokens, source <https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash>, verified 2026-12-29):
+
+| Schedule                                       | Uncached input | Cached input | Output (including thinking) |
+| ---------------------------------------------- | -------------- | ------------ | --------------------------- |
+| `gemini-3.8-flash:standard:through-2026-12-31` | 0.75           | 0.075        | 3.75                        |
+| `gemini-3.8-flash:standard:from-2027-01-01`    | 1.50           | 0.15         | 7.50                        |
+
+The page does not name a time zone, so the app compares UTC calendar dates. The button in the setup suggests the schedule that applies today. The other schedules are under **Advanced pricing**, for a reproducible comparison with a past or future schedule. The prices you choose are **frozen when the benchmark starts** and stored in the result (`pricingPlan`): nothing is recalculated later with other prices. An estimate that uses a schedule other than the one that applies on the start date is labelled in the results. A **spend limit** never uses such a comparison schedule. It uses the schedule that applies on the start date, or the prices you typed in, and when neither exists for a model the app explains it before the start and refuses to run. Prices of one model are never applied to another.
 
 A missing token category never discards the known ones. A cost shows "≥" when a category was unavailable (a lower bound) and "~" when part of it rests on an assumption, for example a prompt without a cached count priced as uncached. Never read a cost with either mark as a total.
 
@@ -234,6 +268,7 @@ src/app/
   agent/         Plain TypeScript, no Angular. The agent, tools, flight data, context strategies.
     strategies/  One file per context strategy, plus a registry.
     flights/     Airports, the flight model, dataset (generator, handcrafted, validator, guard) and tools.
+    hybrid/      The two optional hybrid architectures: extraction schema and prompts, the deterministic solver, the shared decision, the agent shell.
   evaluation/    Plain TypeScript. Constraints, objectives, scoring, selection and claim diagnostics.
   scenarios/     Benchmark scenarios as editable fixtures.
   benchmark/     Plain TypeScript. Runner, ordering, metrics, pricing, aggregation, export, a mock model.
@@ -282,9 +317,18 @@ Three levels, so a small question never needs the large file:
 - **Detailed** (`benchmark-detailed.json`, `benchmark-runs.csv`, `benchmark-turns.csv`): every run and every turn with verdicts, diagnostics, completion and failure information.
 - **Diagnostic** (`benchmark-diagnostic.ndjson`, optionally with the messages): one JSON object per line for every request with its usage. With messages, each message is stored once per run (`type: "content"`) and each request lists the IDs of what it sent. The file is written in pieces and never as one string.
 
-Every export records the application version, the source revision (git commit, uncommitted changes, SDK version, `unavailable` when not known), export schema version (now **3**, see [Export compatibility](#export-compatibility)), the exact configuration of every condition, scenario and dataset versions and the dataset fingerprint, the model ID, the configured generation settings, strategy settings, system prompt variant, version and hash, tool declaration version and hash, the search ordering policy and seeds, the order policy, the planned and actual order of runs, timestamps, retry counts, errors, completion status, the pricing configuration, the cache interpretation policy and whether snapshots are included. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a return are prefixed with an apostrophe, so a spreadsheet does not run them. Absent values are empty cells, never zeros.
+Every export records the application version, the source revision (git commit, uncommitted changes, SDK version, `unavailable` when not known), export schema version (now **4**, see [Export compatibility](#export-compatibility)), whether model comparison was enabled and the active models, the requested model ID and returned model version of every request, the architecture and the complete experimental cell identity of every run, the frozen per-model pricing, the fingerprints of the hybrid prompts, schema and solver version, the exact configuration of every condition, scenario and dataset versions and the dataset fingerprint, the model ID, the configured generation settings, strategy settings, system prompt variant, version and hash, tool declaration version and hash, the search ordering policy and seeds, the order policy, the planned and actual order of runs, timestamps, retry counts, errors, completion status, the pricing configuration, the cache interpretation policy and whether snapshots are included. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a return are prefixed with an apostrophe, so a spreadsheet does not run them. Absent values are empty cells, never zeros.
 
 ### Export compatibility
+
+Schema version **4** (application 0.5.0) introduces the experimental cell. `schemaVersion` is 4 and the following **breaking changes** apply to readers of schema 3:
+
+- `config` has `compareModels`, `comparisonModels` and `pricingByModel`. The result has `modelComparison` (`enabled`, `primaryModel`, `activeModels`) and `pricingPlan` (the frozen prices of each active model, the schedule that applied on the start date and whether the estimate used another one).
+- Every run, execution-order entry and summary row has `model`, `architecture` and `cellId` (`model::architecture::configId`). Summaries and the strategies CSV have **one row per cell**: group by `cellId`. With one active model there is one cell per condition and `cellId` carries the same information as `configId` did.
+- Runs carry `modelVersions` (what the provider reported). Request records carry `modelVersion`.
+- In the runs CSV, `model` is the model of the run (it was the benchmark's model) and `pricing_config` holds the prices of that model. Columns were added (`cell_id`, `architecture`, `requested_model_id`, `returned_model_versions`, `model_comparison_enabled`, `active_models`, `pricing_preset_id`, `pricing_source`, `pricing_schedule_differs_from_applicable`, `pricing_start_date`).
+- Turns carry `hybrid` (extraction input, raw and validated output, objective, candidates, eligible candidates, selection, explanation, model and local timing, local operations) and `extractionDiagnostics`, which are `null` for strategies and controls. The turns CSV has the matching `hybrid_*` and `extraction_*` columns.
+- A benchmark without comparison never lists an inactive model anywhere.
 
 Schema version **3** (application 0.4.0) adds fields and renames none. Everything that schema 2 contained keeps its name and meaning, and a reader of schema 2 can ignore the additions. What is new:
 

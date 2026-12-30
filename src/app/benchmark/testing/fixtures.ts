@@ -139,6 +139,8 @@ export function fakeTurn(t: FakeTurn): TurnResult {
     claim: null,
     contextTokensAtStart: null,
     stateMismatches: null,
+    extractionDiagnostics: null,
+    hybrid: null,
     strategyState: null,
     metrics: summarizeRequests(t.records ?? [], t.pricing === undefined ? PRICES : t.pricing),
   };

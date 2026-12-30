@@ -20,6 +20,31 @@ import { formatCount } from '../shared/format';
           {{ fmt(e.minRequests) }} to {{ fmt(e.maxRequests) }} (up to
           {{ fmt(e.maxRequestsWithRetries) }} with retries)
         </dd>
+        @if (store.draft().compareModels) {
+          <dt>Active models</dt>
+          <dd>{{ e.activeModels }}: {{ store.activeModels().join(', ') }}</dd>
+          <dt>Conditions per model</dt>
+          <dd>{{ e.conditionsPerModel }}</dd>
+          <dt>Experimental cells</dt>
+          <dd>
+            {{ e.cells }} ({{ e.activeModels }} models x {{ e.conditionsPerModel }} conditions)
+          </dd>
+          <dt>Repetitions</dt>
+          <dd>
+            {{ e.repetitions }}
+            @if (e.repetitionsForBalancedBlock > 1) {
+              (a balanced block needs {{ e.repetitionsForBalancedBlock }})
+            }
+          </dd>
+          <dt>Planned runs</dt>
+          <dd>{{ e.runs }}</dd>
+          <dt>Applicable prices</dt>
+          <dd>
+            @for (m of store.activeModels(); track m) {
+              <div>{{ priceText(m) }}</div>
+            }
+          </dd>
+        }
         <dt>Limits</dt>
         <dd>
           {{ fmt(store.draft().maxTotalRequests) }} requests
@@ -31,6 +56,19 @@ import { formatCount } from '../shared/format';
           }
         </dd>
       </dl>
+      @if (store.draft().compareModels) {
+        <p class="bm-warn" role="note">
+          Model comparison is enabled. It runs every condition with every active model, so it
+          increases the number of requests and the potential cost: {{ e.cells }} cells instead of
+          {{ e.conditionsPerModel }}. Limits apply to the whole benchmark.
+        </p>
+      }
+      @for (problem of store.startCheck().errors; track problem) {
+        <p class="bm-warn" role="alert">{{ problem }}</p>
+      }
+      @for (warning of store.startCheck().warnings; track warning) {
+        <p class="hint" role="note">{{ warning }}</p>
+      }
       <p class="hint">
         Limits are checked before each request is sent. A request that is already in flight can
         still take the total past a token or spend limit. The spend limit needs prices, and it stops
@@ -101,6 +139,7 @@ import { formatCount } from '../shared/format';
             ></progress>
             <span class="mono">
               Run {{ p.runIndex }} / {{ p.totalRuns }} · {{ p.strategyName || p.strategyId }} ·
+              {{ store.isMultiModel() && p.model ? p.model + ' ·' : '' }}
               repetition {{ p.repetition }} · turn {{ p.turnIndex }} / {{ p.totalTurns }} ·
               {{ p.completedRuns }} run(s) done · {{ p.requestsMade }} requests sent
             </span>
@@ -132,4 +171,17 @@ export class BenchmarkRun {
   protected readonly fmt = formatCount;
   protected readonly hasReference = computed(() => this.store.isSelected(REFERENCE_ID));
   protected readonly expanded = signal(false);
+
+  /** The price schedule that is applicable to a model today, or the chosen manual prices. */
+  protected priceText(model: string): string {
+    const plan = this.store.startCheck().pricing.models[model];
+    if (!plan) {
+      return `${model}: unknown`;
+    }
+    if (plan.estimateSource === 'none') {
+      return `${model}: no prices chosen (costs unknown)${plan.applicablePresetId ? `. Applicable schedule: ${plan.applicablePresetId}` : ''}`;
+    }
+    const label = plan.estimate?.label ?? '';
+    return `${model}: ${label}${plan.differsFromApplicable ? ' (differs from the schedule that applies today)' : ''}`;
+  }
 }

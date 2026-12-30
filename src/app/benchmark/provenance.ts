@@ -8,7 +8,18 @@ import { hashSeed } from '../shared/rng';
 import { BUILD_INFO, type BuildInfo } from '../shared/build-info';
 import { configurationId } from './configuration';
 import { resolveSettings, strategyDefinition } from '../agent/strategies';
-import { isControl, type BenchmarkConfig } from './types';
+import { activeModels } from './experiment';
+import { DECISION_VERSION } from '../agent/hybrid/decision';
+import {
+  HYBRID_EXTRACTION_VERSION,
+  HYBRID_FULL_HISTORY_INSTRUCTION,
+  HYBRID_INCREMENTAL_INSTRUCTION,
+  HYBRID_REQUIREMENTS_SCHEMA,
+} from '../agent/hybrid/requirements';
+import { RESPONSE_FORMAT_VERSION } from '../agent/hybrid/response';
+import { SOLVER_VERSION } from '../agent/hybrid/solver';
+import { architectureOf, type ArchitectureId } from '../agent/hybrid/ids';
+import { isContextStrategy, type BenchmarkConfig } from './types';
 
 /**
  * How cached tokens are interpreted. It is stored in every export, so a reader of a CSV knows which
@@ -33,8 +44,18 @@ export interface Provenance {
   readonly conditions: readonly {
     readonly configId: string;
     readonly strategyId: string;
+    readonly architecture: ArchitectureId;
     readonly settings: Readonly<Record<string, number>>;
   }[];
+  /**
+   * Whether model comparison was enabled, and the ACTIVE models in order. Models that were configured
+   * but inactive are not listed: they took no part in the benchmark.
+   */
+  readonly modelComparison: {
+    readonly enabled: boolean;
+    readonly primaryModel: string;
+    readonly activeModels: readonly string[];
+  };
   readonly exportSchemaVersion: number;
   readonly systemPrompt: {
     readonly variant: string;
@@ -70,8 +91,16 @@ export function buildProvenance(config: BenchmarkConfig): Provenance {
     conditions: config.strategies.map((s) => ({
       configId: configurationId(s.id, s.settings),
       strategyId: s.id,
-      settings: isControl(s.id) ? {} : resolveSettings(strategyDefinition(s.id), s.settings),
+      architecture: architectureOf(s.id),
+      settings: isContextStrategy(s.id)
+        ? resolveSettings(strategyDefinition(s.id), s.settings)
+        : {},
     })),
+    modelComparison: {
+      enabled: config.compareModels,
+      primaryModel: activeModels(config)[0],
+      activeModels: activeModels(config),
+    },
     exportSchemaVersion: EXPORT_SCHEMA_VERSION,
     systemPrompt: describeSystemPrompt(config.systemPromptVariant),
     toolDeclarations: {
@@ -82,6 +111,14 @@ export function buildProvenance(config: BenchmarkConfig): Provenance {
       summarization: stableHash(SUMMARY_INSTRUCTION),
       stateExtraction: stableHash(EXTRACTION_INSTRUCTION),
       stateSchema: stableHash(JSON.stringify(TRAVEL_STATE_SCHEMA)),
+      // Hybrid architectures: the extraction prompts, the schema and the code versions.
+      hybridExtractionVersion: HYBRID_EXTRACTION_VERSION,
+      hybridFullHistoryInstruction: stableHash(HYBRID_FULL_HISTORY_INSTRUCTION),
+      hybridIncrementalInstruction: stableHash(HYBRID_INCREMENTAL_INSTRUCTION),
+      hybridRequirementsSchema: stableHash(JSON.stringify(HYBRID_REQUIREMENTS_SCHEMA)),
+      hybridSolverVersion: SOLVER_VERSION,
+      hybridDecisionVersion: DECISION_VERSION,
+      hybridResponseFormatVersion: RESPONSE_FORMAT_VERSION,
     },
     searchOrder: {
       policy: config.searchOrder,
@@ -94,8 +131,10 @@ export function buildProvenance(config: BenchmarkConfig): Provenance {
     generation: {
       configured: config.generation,
       note:
-        'Only explicitly configured generation parameters were sent. Every parameter that is absent ' +
-        'here (temperature, seed, thinking level or budget) used the provider default.',
+        'Only explicitly configured generation parameters were sent, and every model received the same ' +
+        'ones. Every parameter that is absent here (temperature, seed, thinking level or budget) used ' +
+        'the PROVIDER default of the model that served the request. Provider defaults can differ ' +
+        'between models (for example the default thinking level) and are not claimed to be identical.',
     },
     requestTimeoutMs: config.requestTimeoutMs,
     cacheInterpretation: CACHE_INTERPRETATION_POLICY,

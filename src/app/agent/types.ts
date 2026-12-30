@@ -90,6 +90,8 @@ export interface LlmResponse {
   readonly usageMetadata: unknown;
   /** The complete provider response, used only to build the sanitized snapshot. */
   readonly raw: unknown;
+  /** The model version the provider says it served (modelVersion), when it reports one. */
+  readonly modelVersion?: string | null;
 }
 
 /** The only thing the agent needs from a provider. Tests and CLI scripts can supply their own. */
@@ -178,7 +180,10 @@ export interface RequestRecord {
   /** For main requests: how the effective context was built. Null for overhead requests. */
   readonly contextReport: ContextReport | null;
   readonly timestamp: string;
+  /** The model ID this request asked for. */
   readonly model: string;
+  /** The model version the provider reported for the response, when it did. Missing: not reported. */
+  readonly modelVersion?: string | null;
   readonly latencyMs: number;
   readonly status: 'ok' | 'error';
   /** Sanitized error message when status is "error". */

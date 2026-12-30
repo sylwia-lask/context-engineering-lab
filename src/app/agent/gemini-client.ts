@@ -74,6 +74,7 @@ export class GeminiClient implements LlmClient {
         finishReason: candidate?.finishReason ?? null,
         usageMetadata: response.usageMetadata ?? null,
         raw: response,
+        modelVersion: response.modelVersion ?? null,
       };
     } catch (error) {
       if (reason === 'timeout') {

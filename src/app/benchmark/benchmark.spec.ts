@@ -250,7 +250,7 @@ describe('benchmark smoke test (mock model, all strategies)', () => {
     expect(summary.config.model).toBe('gemini-3.5-flash-lite');
     expect(summary.provenance).toMatchObject({
       appVersion: expect.any(String),
-      exportSchemaVersion: 3,
+      exportSchemaVersion: 4,
       systemPrompt: { variant: 'default', version: '2.0.0' },
       toolDeclarations: { version: expect.any(String), hash: expect.stringMatching(/^h53:/) },
       searchOrder: { policy: 'seeded-shuffle', baseSeed: 1 },

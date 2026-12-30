@@ -93,6 +93,8 @@ function respond(options: MockModelOptions, request: LlmRequest, n: number): Llm
     if (request.responseJsonSchema) {
       const message = text.split('Latest user message:\n')[1] ?? '';
       const turn = options.turns.find((t) => t.prompt === message);
+      // The hybrid architectures also ask whether the message requests a flight.
+      const hybrid = JSON.stringify(request.responseJsonSchema).includes('selectionRequested');
       const state = turn
         ? {
             ...EMPTY_TRAVEL_STATE,
@@ -103,7 +105,10 @@ function respond(options: MockModelOptions, request: LlmRequest, n: number): Llm
             excludedAirlines: [...(turn.expectedConstraints.excludedAirlines ?? [])],
           }
         : EMPTY_TRAVEL_STATE;
-      return reply({ parts: [{ text: JSON.stringify(state) }] }, request, n, reportCache);
+      const body = hybrid
+        ? { ...state, selectionRequested: turn?.requiresSelection ?? false }
+        : state;
+      return reply({ parts: [{ text: JSON.stringify(body) }] }, request, n, reportCache);
     }
     return reply(
       { parts: [{ text: `Summary: ${text.length} characters of conversation covered.` }] },

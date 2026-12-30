@@ -1,7 +1,14 @@
 import { Component, computed, inject } from '@angular/core';
 import { STRATEGY_DEFINITIONS } from '../agent/strategies';
 import type { DatasetProfile } from '../agent/flights/template';
-import { PRICING_PRESETS, type PricingConfig } from '../benchmark/pricing';
+import { describeRange, presetById, type PricingConfig } from '../benchmark/pricing';
+import { modelProblems } from '../benchmark/experiment';
+import {
+  ARCHITECTURE_NAMES,
+  HYBRID_FULL_HISTORY_ID,
+  HYBRID_INCREMENTAL_STATE_ID,
+} from '../agent/hybrid/ids';
+import { MODEL_SUGGESTIONS } from '../state/models';
 import { REFERENCE_ID, STATELESS_ID } from '../benchmark/types';
 import { SYSTEM_PROMPT_VARIANTS, type SystemPromptVariant } from '../agent/system-prompt';
 import type { ThinkingLevelSetting } from '../agent/types';
@@ -10,6 +17,22 @@ import { SCENARIO_LENGTHS, type ScenarioLength } from '../scenarios/types';
 import { BenchmarkStore } from '../state/benchmark.store';
 import { SessionStore } from '../state/session.store';
 import { strategyStyle } from './meta';
+
+const HYBRID_OPTIONS = [
+  {
+    id: HYBRID_FULL_HISTORY_ID,
+    label: 'Full history + deterministic selection',
+    description:
+      'Each turn the model reconstructs the active requirements from the whole conversation (your messages and the deterministic replies). TypeScript then searches, filters and selects.',
+  },
+  {
+    id: HYBRID_INCREMENTAL_STATE_ID,
+    label: 'Incremental state + deterministic selection',
+    description:
+      'Each turn the model updates the previous requirements with the latest message only. TypeScript then searches, filters and selects. It sees no conversation history.',
+  },
+] as const;
+void ARCHITECTURE_NAMES;
 
 const num = (event: Event, fallback = 0) => {
   const value = Number((event.target as HTMLInputElement).value);
@@ -65,6 +88,74 @@ const num = (event: Event, fallback = 0) => {
         </div>
       </div>
       <p class="hint">{{ scenarioHint() }}</p>
+
+      <label class="bm-ack bm-compare-toggle">
+        <input
+          type="checkbox"
+          [checked]="draft().compareModels"
+          (change)="store.setCompareModels($any($event.target).checked)"
+        />
+        <strong>Compare models</strong>
+      </label>
+      <p class="hint">
+        Run the same experiment with multiple models to compare decision quality, token usage,
+        latency and estimated cost.
+      </p>
+      @if (draft().compareModels) {
+        <div class="bm-panel" role="group" aria-label="Models to compare">
+          <h3 class="label">Models in the comparison</h3>
+          <ul class="bm-models">
+            @for (m of store.activeModels(); track m; let first = $first) {
+              <li>
+                <span class="mono">{{ m }}</span>
+                @if (first) {
+                  <span class="bm-tag">selected in the header</span>
+                } @else {
+                  <button
+                    type="button"
+                    class="btn"
+                    [attr.aria-label]="'Remove ' + m"
+                    (click)="store.removeComparisonModel(m)"
+                  >
+                    Remove
+                  </button>
+                }
+              </li>
+            }
+          </ul>
+          <div class="bm-actions">
+            @for (m of addableModels(); track m) {
+              <button type="button" class="btn" (click)="store.addComparisonModel(m)">
+                Add {{ m }}
+              </button>
+            }
+          </div>
+          <div class="bm-actions">
+            <input
+              #custom
+              class="field mono"
+              type="text"
+              list="model-options"
+              spellcheck="false"
+              placeholder="Another model ID"
+              aria-label="Another model ID to add"
+              (keydown.enter)="addCustom(custom)"
+            />
+            <button type="button" class="btn" (click)="addCustom(custom)">Add model</button>
+          </div>
+          @if (store.modelError(); as error) {
+            <p class="bm-warn" role="alert">{{ error }}</p>
+          }
+          @for (problem of modelProblems(); track problem) {
+            <p class="bm-warn" role="alert">{{ problem }}</p>
+          }
+          <p class="hint">
+            Every model runs the same conditions with the same generation settings. Enabling model
+            comparison increases the number of requests and the potential cost. Nothing starts until
+            you press Start.
+          </p>
+        </div>
+      }
 
       <h3 class="label">Context strategies</h3>
       <ul class="bm-strategies">
@@ -164,6 +255,29 @@ const num = (event: Event, fallback = 0) => {
             restated requirements. It shows how far a scenario can be solved without memory.
           </small>
         </li>
+      </ul>
+
+      <h3 class="label">Hybrid architectures</h3>
+      <p class="hint">
+        The model interprets travel requirements. TypeScript searches, filters and selects flights
+        deterministically.
+      </p>
+      <ul class="bm-strategies">
+        @for (h of hybrids; track h.id) {
+          <li class="hybrid">
+            <label>
+              <input
+                type="checkbox"
+                [checked]="store.isSelected(h.id)"
+                (change)="store.toggleStrategy(h.id, $any($event.target).checked)"
+              />
+              <i class="swatch" [style.background]="color(h.id)"></i>
+              <strong>{{ h.label }}</strong>
+              <span class="bm-tag">hybrid</span>
+            </label>
+            <small>{{ h.description }}</small>
+          </li>
+        }
       </ul>
 
       <h3 class="label">Experiment</h3>
@@ -384,36 +498,75 @@ const num = (event: Event, fallback = 0) => {
         Estimated from list prices per million tokens. It is not a bill, and free-tier use still has
         an underlying inference cost.
       </p>
-      <div class="bm-grid">
-        @for (f of priceFields; track f.key) {
-          <label class="bm-field">
-            <span class="label">{{ f.label }}</span>
-            <input
-              class="field mono"
-              type="number"
-              min="0"
-              step="any"
-              [value]="price(f.key)"
-              (change)="setPrice(f.key, $event)"
-            />
-          </label>
-        }
-      </div>
-      <div class="bm-actions">
-        @if (store.preset(); as preset) {
-          <button type="button" class="btn" (click)="store.setPricing(preset.config)">
-            Use official list prices for {{ preset.model }}
-          </button>
-          <small
-            >Verified {{ preset.verifiedOn }} at {{ preset.sourceUrl }}. {{ preset.note }}</small
-          >
-        } @else {
-          <small>No verified price preset for {{ session.model() }}. Enter prices by hand.</small>
-        }
-        @if (draft().pricing) {
-          <button type="button" class="btn" (click)="store.setPricing(null)">Clear prices</button>
-        }
-      </div>
+      @for (m of store.activeModels(); track m) {
+        <div class="bm-model-pricing" role="group" [attr.aria-label]="'Prices for ' + m">
+          @if (draft().compareModels) {
+            <h4 class="label mono">Prices for {{ m }}</h4>
+          }
+          <div class="bm-grid">
+            @for (f of priceFields; track f.key) {
+              <label class="bm-field">
+                <span class="label">{{ f.label }}</span>
+                <input
+                  class="field mono"
+                  type="number"
+                  min="0"
+                  step="any"
+                  [value]="price(m, f.key)"
+                  (change)="setPrice(m, f.key, $event)"
+                />
+              </label>
+            }
+          </div>
+          <div class="bm-actions">
+            @if (store.applicableFor(m); as preset) {
+              <button type="button" class="btn" (click)="usePreset(m, preset.presetId)">
+                Use official list prices for {{ m }}
+              </button>
+              <small
+                >Applies today ({{ describeRange(preset) }}). Verified {{ preset.verifiedOn }} at
+                {{ preset.sourceUrl }}. {{ preset.note }}</small
+              >
+            } @else {
+              <small
+                >No verified price schedule applies today to {{ m }}. Enter prices by hand.</small
+              >
+            }
+            @if (store.pricingOf(m)) {
+              <button type="button" class="btn" (click)="store.setModelPricing(m, null)">
+                Clear prices
+              </button>
+            }
+          </div>
+          @if (pricingNote(m); as note) {
+            <p class="bm-warn" role="note">{{ note }}</p>
+          }
+          @if (store.schedulesOf(m).length > 1) {
+            <details class="bm-advanced">
+              <summary>Advanced pricing: other price schedules for {{ m }}</summary>
+              <p class="hint">
+                Historical and future schedules exist for reproducible comparisons. The schedule you
+                pick is frozen when the benchmark starts. A spend limit never uses it: the limit
+                uses the schedule that applies on the start date.
+              </p>
+              <ul class="bm-schedules">
+                @for (s of store.schedulesOf(m); track s.presetId) {
+                  <li>
+                    <button type="button" class="btn" (click)="usePreset(m, s.presetId)">
+                      Use {{ describeRange(s) }}
+                    </button>
+                    <span class="mono"
+                      >{{ s.config.inputPerMillion }} / {{ s.config.cachedInputPerMillion }} /
+                      {{ s.config.outputPerMillion }} USD per 1M (input / cached / output)</span
+                    >
+                    <small>{{ s.presetId }}. Verified {{ s.verifiedOn }}.</small>
+                  </li>
+                }
+              </ul>
+            </details>
+          }
+        </div>
+      }
     </section>
   `,
 })
@@ -528,21 +681,69 @@ export class BenchmarkSetup {
     });
   }
 
-  protected price(key: keyof PricingConfig): string {
-    const value = this.draft().pricing?.[key];
+  protected price(model: string, key: keyof PricingConfig): string {
+    const value = this.store.pricingOf(model)?.[key];
     return typeof value === 'number' ? String(value) : '';
   }
 
-  protected setPrice(key: keyof PricingConfig, event: Event): void {
-    const current: PricingConfig = this.draft().pricing ?? {
+  /** A hand edit makes the prices manual: they no longer claim to be the preset they started from. */
+  protected setPrice(model: string, key: keyof PricingConfig, event: Event): void {
+    const current = this.store.pricingOf(model);
+    const base: PricingConfig = current ?? {
       label: 'Manual prices',
       inputPerMillion: 0,
       cachedInputPerMillion: 0,
       outputPerMillion: 0,
       thinkingPerMillion: null,
     };
-    this.store.setPricing({ ...current, label: current.label, [key]: Math.max(0, num(event)) });
+    this.store.setModelPricing(model, {
+      ...base,
+      label: current?.presetId ? `Manual prices (edited from ${current.label})` : base.label,
+      presetId: null,
+      [key]: Math.max(0, num(event)),
+    });
   }
 
-  protected readonly presets = PRICING_PRESETS;
+  protected usePreset(model: string, presetId: string): void {
+    const preset = presetById(presetId);
+    if (preset) {
+      this.store.setModelPricing(model, preset.config);
+    }
+  }
+
+  protected readonly describeRange = describeRange;
+
+  /** Explains a price schedule that is not the one that applies today. */
+  protected pricingNote(model: string): string | null {
+    const chosen = this.store.pricingOf(model);
+    const applicable = this.store.applicableFor(model);
+    if (chosen?.presetId) {
+      const preset = presetById(chosen.presetId);
+      if (preset && preset.model !== model) {
+        return `These prices belong to ${preset.model}. They are not used for ${model}.`;
+      }
+      if (preset && applicable && preset.presetId !== applicable.presetId) {
+        return `Estimates will use the schedule ${describeRange(preset)}, which is not the schedule that applies today (${describeRange(applicable)}). They are labelled in the results. A spend limit uses the applicable schedule.`;
+      }
+    }
+    return null;
+  }
+
+  protected readonly hybrids = HYBRID_OPTIONS;
+
+  /** Models that can be added with one click: the suggestions that are not in the comparison yet. */
+  protected readonly addableModels = computed(() =>
+    // Gemini 3.8 Flash first: it is the usual comparison partner of the default model.
+    [...MODEL_SUGGESTIONS]
+      .sort((a, b) => Number(b === 'gemini-3.8-flash') - Number(a === 'gemini-3.8-flash'))
+      .filter((m) => !this.store.activeModels().includes(m)),
+  );
+
+  protected readonly modelProblems = computed(() => modelProblems(this.store.effective()));
+
+  protected addCustom(input: HTMLInputElement): void {
+    if (this.store.addComparisonModel(input.value) === null) {
+      input.value = '';
+    }
+  }
 }

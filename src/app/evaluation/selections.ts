@@ -1,4 +1,4 @@
-import type { RequestRecord } from '../agent/types';
+import type { RequestRecord, ToolExecution } from '../agent/types';
 import type { SelectionAttempt, SelectionDiagnostics, TurnObservation } from './types';
 
 /** Flight IDs that appear in a tool result: search results, flight details and selections. */
@@ -24,21 +24,27 @@ function flightIdsIn(name: string, result: unknown): string[] {
  * `retrieved` is the set of flight IDs the session has seen in tool results so far. It is updated
  * as the records are read, so a later turn knows what an earlier one retrieved. A selection of an ID
  * that is not in the set is reported in the attempt, never rejected: the tool decides validity.
+ *
+ * `localExecutions` are tool calls that the application itself made during the turn, in order, without
+ * a model function call (the deterministic search and selection of a hybrid architecture). They go
+ * through the same selectFlight action path and are read exactly like a model's calls.
  */
 export function observeSelections(
   records: readonly RequestRecord[],
   infrastructureOk: boolean,
   retrieved: Set<string> = new Set(),
   modelFailure = false,
+  localExecutions: readonly ToolExecution[] = [],
 ): TurnObservation {
   const validSelections: string[] = [];
   const selectionAttempts: SelectionAttempt[] = [];
   let rejectedSelections = 0;
-  for (const record of records) {
-    if (record.purpose !== 'main') {
-      continue;
-    }
-    for (const execution of record.toolExecutions) {
+  const executionGroups: (readonly ToolExecution[])[] = [
+    ...records.filter((r) => r.purpose === 'main').map((r) => r.toolExecutions),
+    localExecutions,
+  ];
+  for (const executions of executionGroups) {
+    for (const execution of executions) {
       if (execution.name === 'selectFlight') {
         const result = execution.result as { selected?: unknown; flight?: { id?: unknown } } | null;
         const args = execution.args as { flightId?: unknown } | null;

@@ -1,5 +1,6 @@
 import { resolveSettings, strategyDefinition } from '../agent/strategies';
-import { isControl, type StrategySelection } from './types';
+import { ARCHITECTURE_NAMES } from '../agent/hybrid/ids';
+import { isContextStrategy, type StrategySelection } from './types';
 
 /**
  * The identity of one comparison condition.
@@ -12,13 +13,13 @@ import { isControl, type StrategySelection } from './types';
  * The ID of a configuration whose settings all equal the defaults is the plain strategy ID, so a run
  * with default settings keeps the identity it always had. Otherwise it is the strategy ID, `#`, and
  * the settings that differ from the defaults, sorted by key (`structured-state#includePreviousAssistantResponse=0`).
- * Controls have no settings: their configuration ID is their ID.
+ * Controls and hybrid architectures have no settings: their configuration ID is their ID.
  */
 export function configurationId(
   id: string,
   settings: Readonly<Record<string, number>> = {},
 ): string {
-  if (isControl(id)) {
+  if (!isContextStrategy(id)) {
     return id;
   }
   const definition = strategyDefinition(id);
@@ -38,6 +39,9 @@ export function configurationName(
   id: string,
   settings: Readonly<Record<string, number>> = {},
 ): string {
+  if (!isContextStrategy(id)) {
+    return ARCHITECTURE_NAMES[id] ?? id;
+  }
   const definition = strategyDefinition(id);
   const resolved = resolveSettings(definition, settings);
   const named = definition.configurationName?.(resolved);

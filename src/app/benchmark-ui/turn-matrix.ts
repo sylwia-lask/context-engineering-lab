@@ -7,7 +7,7 @@ import { formatCount, formatLatency } from '../shared/format';
 import { JsonBlock } from '../shared/json-block';
 import { BenchmarkStore } from '../state/benchmark.store';
 import { describeConstraints } from './describe';
-import { VERDICTS, strategyStyle } from './meta';
+import { VERDICTS, cellStyle } from './meta';
 
 interface Column {
   readonly id: string;
@@ -35,7 +35,7 @@ type VerdictKey = keyof typeof VERDICTS;
                 <th scope="col">Turn</th>
                 @for (c of columns(); track c.id) {
                   <th scope="col">
-                    <i class="swatch" [style.background]="color(c.id)"></i>{{ c.name }}
+                    <i class="swatch" [style.background]="color(c)"></i>{{ c.name }}
                   </th>
                 }
               </tr>
@@ -141,6 +141,23 @@ type VerdictKey = keyof typeof VERDICTS;
             @if (t.stateMismatches) {
               <dt>Extracted state vs expected</dt>
               <dd>{{ t.stateMismatches.length === 0 ? 'matches' : mismatchText(t) }}</dd>
+            }
+            @if (t.extractionDiagnostics; as x) {
+              <dt>Extraction diagnostics</dt>
+              <dd>
+                {{ x.exact ? 'every requirement and the objective match' : extractionText(x) }}
+                <br /><small
+                  >Evaluator side, never fed back to the model or the solver. A correct selection
+                  does not prove a correct extraction, and an incorrect selection is not always an
+                  extraction error.</small
+                >
+              </dd>
+              <dt>Selection intent</dt>
+              <dd>
+                the scenario {{ x.selectionIntent.expected ? 'asks' : 'does not ask' }} for a
+                selection; the model extracted
+                {{ x.selectionIntent.actual === null ? 'nothing' : x.selectionIntent.actual }}
+              </dd>
             }
             @if (t.error) {
               <dt>Error</dt>
@@ -267,6 +284,57 @@ type VerdictKey = keyof typeof VERDICTS;
               model requests
             </dd>
           </dl>
+          @if (t.hybrid; as h) {
+            <h3 class="label">Hybrid architecture: {{ d.column.name }}</h3>
+            <dl class="bm-facts mono">
+              <dt>Outcome</dt>
+              <dd>{{ h.outcome ?? 'no response' }}</dd>
+              <dt>Selection requested (model)</dt>
+              <dd>{{ h.selectionRequested ?? 'unknown' }}</dd>
+              <dt>Extracted objective</dt>
+              <dd>
+                {{ h.objective ?? 'none' }}
+                @if (h.objectiveDefaulted) {
+                  <small>(none extracted: the solver used its documented default)</small>
+                }
+              </dd>
+              <dt>Candidates retrieved / eligible</dt>
+              <dd>{{ h.candidatesRetrieved ?? '-' }} / {{ h.eligibleCandidates ?? '-' }}</dd>
+              <dt>Selected flight</dt>
+              <dd>{{ h.selectedFlightId ?? 'none' }}</dd>
+              <dt>Deterministic explanation</dt>
+              <dd>{{ h.explanation ?? '-' }}</dd>
+              <dt>Model request latency</dt>
+              <dd>{{ h.modelLatencyMs === null ? '-' : latency(h.modelLatencyMs) }}</dd>
+              <dt>Local computation</dt>
+              <dd>
+                {{ latency(h.localComputationMs) }}
+                <small>(not counted as model latency)</small>
+              </dd>
+              <dt>End-to-end turn</dt>
+              <dd>{{ latency(t.durationMs) }}</dd>
+              <dt>Local operations</dt>
+              <dd>
+                <ul>
+                  @for (o of h.localOperations; track $index) {
+                    <li>{{ o.name }}: {{ o.summary }} ({{ latency(o.durationMs) }})</li>
+                  }
+                </ul>
+              </dd>
+            </dl>
+            @if (h.previousState) {
+              <h3 class="label">Previous state given to the model</h3>
+              <pre class="bm-pre">{{ json(h.previousState) }}</pre>
+            }
+            <h3 class="label">Exact extraction input</h3>
+            <pre class="bm-pre">{{ h.extractionInput ?? 'not available' }}</pre>
+            <h3 class="label">Raw extraction output</h3>
+            <pre class="bm-pre">{{ h.rawOutput ?? 'no response' }}</pre>
+            @if (h.requirements) {
+              <h3 class="label">Validated requirements</h3>
+              <pre class="bm-pre">{{ json(h.requirements) }}</pre>
+            }
+          }
           @if (d.strategyText) {
             <h3 class="label">{{ d.strategyTitle }}</h3>
             <pre class="bm-pre">{{ d.strategyText }}</pre>
@@ -315,13 +383,20 @@ export class TurnMatrix {
   private readonly picked = signal<{ turn: number; column: string } | null>(null);
   protected readonly count = formatCount;
   protected readonly latency = formatLatency;
-  protected readonly color = (id: string) => strategyStyle(id).color;
+  protected readonly color = (c: Column) =>
+    cellStyle(c.runs[0].configId, this.store.modelIndex(c.runs[0].model)).color;
 
+  /** One column per experimental cell (model, architecture and condition), so models never merge. */
   protected readonly columns = computed<Column[]>(() => {
-    const runs = this.store.result()?.runs ?? [];
-    return [...new Set(runs.map((r) => r.configId))].map((id) => {
-      const mine = runs.filter((r) => r.configId === id);
-      return { id, name: mine[0].strategyName, runs: mine };
+    const runs = this.store.visibleRuns();
+    const multi = this.store.isMultiModel();
+    return [...new Set(runs.map((r) => r.cellId))].map((id) => {
+      const mine = runs.filter((r) => r.cellId === id);
+      return {
+        id,
+        name: multi ? `${mine[0].strategyName} · ${mine[0].model}` : mine[0].strategyName,
+        runs: mine,
+      };
     });
   });
 
@@ -410,6 +485,17 @@ export class TurnMatrix {
     );
   }
 
+  protected json = (value: unknown) => JSON.stringify(value, null, 2);
+
+  protected extractionText(x: NonNullable<TurnResult['extractionDiagnostics']>): string {
+    return x.mismatches
+      .map(
+        (m) =>
+          `${m.kind} ${m.field}: expected ${JSON.stringify(m.expected)}, got ${JSON.stringify(m.actual)}`,
+      )
+      .join('; ');
+  }
+
   protected mismatchText(t: TurnResult): string {
     return (t.stateMismatches ?? [])
       .map(
@@ -442,11 +528,13 @@ export class TurnMatrix {
     const requests = run.requests.filter((r) => turn.requestIds.includes(r.requestId));
     const requestPick = Math.min(this.requestIndex(), Math.max(0, requests.length - 1));
     const state = turn.strategyState;
-    const strategyText = state?.summary
-      ? state.summary
-      : state?.structuredState
-        ? JSON.stringify(state.structuredState, null, 2)
-        : '';
+    const strategyText = turn.hybrid
+      ? '' // shown in the hybrid section above, where it is not mistaken for a memory channel
+      : state?.summary
+        ? state.summary
+        : state?.structuredState
+          ? JSON.stringify(state.structuredState, null, 2)
+          : '';
     const selected = turn.evaluation?.selectedFlightId;
     return {
       column,

@@ -1,3 +1,4 @@
+import { isHybridId } from '../agent/hybrid/ids';
 import type { RequestPurpose, RequestRecord, RequestUsage } from '../agent/types';
 import { combineCosts, estimateCost, type CostEstimate, type PricingConfig } from './pricing';
 
@@ -116,7 +117,12 @@ export function summarizeRequests(
   const prompts = withPrompt.map((u) => u.promptTokens as number);
   const latestMain = [...records]
     .reverse()
-    .find((r) => r.status === 'ok' && r.purpose === 'main' && r.usage?.promptTokens != null);
+    .find(
+      (r) =>
+        r.status === 'ok' &&
+        (r.purpose === 'main' || isHybridId(r.strategyId)) &&
+        r.usage?.promptTokens != null,
+    );
 
   return {
     requests: records.length,

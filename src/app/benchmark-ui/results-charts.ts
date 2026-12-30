@@ -1,13 +1,10 @@
 import { Component, computed, inject } from '@angular/core';
-import { summarizeStrategies } from '../benchmark/aggregate';
 import { mean } from '../benchmark/stats';
 import type { RunRecord } from '../benchmark/types';
 import { formatCount, formatPercent, formatUsd } from '../shared/format';
 import { BenchmarkStore } from '../state/benchmark.store';
 import { BarChart, LineChart, type ChartBar, type ChartSeries } from './charts';
-import { strategyStyle } from './meta';
-
-const nameOf = (r: RunRecord) => r.strategyName;
+import { cellStyle } from './meta';
 
 @Component({
   selector: 'app-results-charts',
@@ -62,14 +59,16 @@ export class ResultsCharts {
   protected readonly store = inject(BenchmarkStore);
 
   private readonly groups = computed(() => {
-    const runs = this.store.result()?.runs ?? [];
-    return [...new Set(runs.map((r) => r.configId))].map((id) => {
-      const mine = runs.filter((r) => r.configId === id);
-      const style = strategyStyle(id);
+    const runs = this.store.visibleRuns();
+    const multi = this.store.isMultiModel();
+    return [...new Set(runs.map((r) => r.cellId))].map((id) => {
+      const mine = runs.filter((r) => r.cellId === id);
+      const style = cellStyle(mine[0].configId, this.store.modelIndex(mine[0].model));
       return {
         id,
         runs: mine,
-        label: nameOf(mine[0]),
+        // With several models the legend names the model next to the condition.
+        label: multi ? `${mine[0].strategyName} · ${mine[0].model}` : mine[0].strategyName,
         color: style.color,
         marker: style.marker,
         dashed: mine[0].isReference,
@@ -133,44 +132,38 @@ export class ResultsCharts {
 
   /** Decision accuracy of COMPLETE runs only. A strategy without a complete run has no bar. */
   protected readonly accuracy = computed<ChartBar[]>(() => {
-    const result = this.store.result();
-    return result
-      ? summarizeStrategies(result).flatMap((s) =>
-          s.accuracy.mean === null
-            ? []
-            : [
-                {
-                  id: s.configId,
-                  label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
-                  color: strategyStyle(s.configId).color,
-                  value: s.accuracy.mean * 100,
-                  text: `${formatPercent(s.accuracy.mean)} (${s.accuracy.n} run${s.accuracy.n === 1 ? '' : 's'})`,
-                  tip: `${s.strategyName}: mean decision accuracy of ${s.accuracy.n} complete run(s); ${s.correctDecisions} of ${s.evaluatedDecisions} judged decisions correct. Decisions of one run are not independent samples.`,
-                },
-              ],
-        )
-      : [];
+    return this.store.visibleSummaries().flatMap((s) =>
+      s.accuracy.mean === null
+        ? []
+        : [
+            {
+              id: s.cellId,
+              label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
+              color: cellStyle(s.configId, this.store.modelIndex(s.model)).color,
+              value: s.accuracy.mean * 100,
+              text: `${formatPercent(s.accuracy.mean)} (${s.accuracy.n} run${s.accuracy.n === 1 ? '' : 's'})`,
+              tip: `${s.strategyName}: mean decision accuracy of ${s.accuracy.n} complete run(s); ${s.correctDecisions} of ${s.evaluatedDecisions} judged decisions correct. Decisions of one run are not independent samples.`,
+            },
+          ],
+    );
   });
 
   /** Mean cost per complete run. A cost that is only a lower bound is marked in the tooltip. */
   protected readonly cost = computed<ChartBar[]>(() => {
-    const result = this.store.result();
-    return result
-      ? summarizeStrategies(result).flatMap((s) =>
-          s.costUsd.mean === null
-            ? []
-            : [
-                {
-                  id: s.configId,
-                  label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
-                  color: strategyStyle(s.configId).color,
-                  value: s.costUsd.mean,
-                  text: `${s.totals.cost.complete ? '' : '≥ '}${formatUsd(s.costUsd.mean)}`,
-                  tip: `${s.strategyName}: mean estimated cost of ${s.costUsd.n} complete run(s)${s.totals.cost.complete ? '' : ' (a lower bound: some token counts were unavailable)'}. ${s.totals.cost.notes.join(' ')}`,
-                },
-              ],
-        )
-      : [];
+    return this.store.visibleSummaries().flatMap((s) =>
+      s.costUsd.mean === null
+        ? []
+        : [
+            {
+              id: s.cellId,
+              label: s.isReference ? s.strategyName.split(' (')[0] : s.strategyName,
+              color: cellStyle(s.configId, this.store.modelIndex(s.model)).color,
+              value: s.costUsd.mean,
+              text: `${s.totals.cost.complete ? '' : '≥ '}${formatUsd(s.costUsd.mean)}`,
+              tip: `${s.strategyName}: mean estimated cost of ${s.costUsd.n} complete run(s)${s.totals.cost.complete ? '' : ' (a lower bound: some token counts were unavailable)'}. ${s.totals.cost.notes.join(' ')}`,
+            },
+          ],
+    );
   });
   /** Mean over runs of a per-turn value, as [turn number, value] pairs. Unrun turns are left out. */
   private perTurn(

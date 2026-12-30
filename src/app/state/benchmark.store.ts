@@ -9,12 +9,14 @@ import {
   exportSummaryJson,
   exportTurnsCsv,
 } from '../benchmark/export';
+import { summarizeStrategies } from '../benchmark/aggregate';
 import { duplicateConfigurations } from '../benchmark/configuration';
-import { presetFor, type PricingConfig } from '../benchmark/pricing';
+import { activeModels, checkBeforeStart } from '../benchmark/experiment';
+import { applicablePreset, presetsFor, type PricingConfig } from '../benchmark/pricing';
 import { runBenchmark } from '../benchmark/runner';
 import {
   DEFAULT_BENCHMARK_CONFIG,
-  isControl,
+  isContextStrategy,
   type BenchmarkConfig,
   type BenchmarkResult,
   type Progress,
@@ -31,21 +33,65 @@ export class BenchmarkStore {
 
   /** The settings the user edits. The model comes from the header, so it is added in `effective`. */
   readonly draft = signal<BenchmarkConfig>({ ...DEFAULT_BENCHMARK_CONFIG });
-  readonly effective = computed<BenchmarkConfig>(() => ({
-    ...this.draft(),
-    model: this.session.model(),
-    strategies: this.draft().strategies.map((s) =>
-      isControl(s.id)
-        ? s
-        : { id: s.id, settings: resolveSettings(strategyDefinition(s.id), s.settings) },
-    ),
-  }));
+  readonly effective = computed<BenchmarkConfig>(() => {
+    const draft = this.draft();
+    return {
+      ...draft,
+      model: this.session.model().trim(),
+      // Models configured earlier are kept in the draft, but they only take part while comparing.
+      comparisonModels: draft.compareModels ? draft.comparisonModels : [],
+      strategies: draft.strategies.map((s) =>
+        isContextStrategy(s.id)
+          ? { id: s.id, settings: resolveSettings(strategyDefinition(s.id), s.settings) }
+          : s,
+      ),
+    };
+  });
   readonly estimate = computed(() => estimateBenchmark(this.effective()));
+  /** The models that will take part: just the header model unless comparison is enabled. */
+  readonly activeModels = computed(() => activeModels(this.effective()));
+  /** Everything that can be checked before the first request (models, generation settings, prices). */
+  readonly startCheck = computed(() => checkBeforeStart(this.effective()));
+  /** Why a model cannot be added, or null. Set by `addComparisonModel`. */
+  readonly modelError = signal<string | null>(null);
 
   /** The user must confirm that the benchmark spends real API quota before it can start. */
   readonly acknowledged = signal(false);
   readonly running = signal(false);
   readonly result = signal<BenchmarkResult | null>(null);
+
+  /**
+   * Views of the EXECUTED benchmark. They read the result only, never the draft: changing the setup
+   * after a run cannot change what the results show.
+   */
+  readonly summaries = computed(() => {
+    const result = this.result();
+    return result ? summarizeStrategies(result) : [];
+  });
+  /** True only when the executed benchmark had several active models. */
+  readonly isMultiModel = computed(
+    () => (this.result()?.modelComparison.activeModels.length ?? 0) > 1,
+  );
+  /** Focus filters. They only hide cells in the views: nothing is recomputed or rerun. */
+  readonly focusModel = signal<string | null>(null);
+  readonly focusCondition = signal<string | null>(null);
+  readonly visibleSummaries = computed(() =>
+    this.summaries().filter(
+      (s) =>
+        (this.focusModel() === null || s.model === this.focusModel()) &&
+        (this.focusCondition() === null || s.configId === this.focusCondition()),
+    ),
+  );
+  /** The runs of the cells that are in focus, in execution order. */
+  readonly visibleRuns = computed(() => {
+    const cells = new Set(this.visibleSummaries().map((s) => s.cellId));
+    return (this.result()?.runs ?? []).filter((r) => cells.has(r.cellId));
+  });
+  /** Position of a model among the executed models. Used to tell models apart in charts. */
+  modelIndex(model: string): number {
+    return Math.max(0, this.result()?.modelComparison.activeModels.indexOf(model) ?? 0);
+  }
+
   readonly progress = signal<Progress | null>(null);
   readonly error = signal<string | null>(null);
 
@@ -55,8 +101,39 @@ export class BenchmarkStore {
       this.acknowledged() &&
       this.session.hasApiKey() &&
       this.draft().strategies.length > 0 &&
-      duplicateConfigurations(this.effective().strategies).length === 0,
+      duplicateConfigurations(this.effective().strategies).length === 0 &&
+      this.startCheck().errors.length === 0,
   );
+
+  /** Turns model comparison on or off. Nothing else in the configuration changes. */
+  setCompareModels(on: boolean): void {
+    this.modelError.set(null);
+    this.update({ compareModels: on });
+  }
+
+  /** Adds an additional model. Returns the problem when it cannot be added. */
+  addComparisonModel(raw: string): string | null {
+    const id = raw.trim();
+    const current = this.activeModels();
+    const problem =
+      id === ''
+        ? 'Enter a model ID.'
+        : current.includes(id)
+          ? `${id} is already in the comparison.`
+          : this.draft().comparisonModels.includes(id)
+            ? `${id} is already in the comparison.`
+            : null;
+    this.modelError.set(problem);
+    if (!problem) {
+      this.update({ comparisonModels: [...this.draft().comparisonModels, id] });
+    }
+    return problem;
+  }
+
+  removeComparisonModel(id: string): void {
+    this.modelError.set(null);
+    this.update({ comparisonModels: this.draft().comparisonModels.filter((m) => m !== id) });
+  }
 
   update(patch: Partial<BenchmarkConfig>): void {
     this.draft.update((c) => ({ ...c, ...patch }));
@@ -112,12 +189,39 @@ export class BenchmarkStore {
     return this.draft().strategies.find((s) => s.id === id)?.settings[key] ?? fallback;
   }
 
+  /** Sets the prices of the primary (header) model. */
   setPricing(pricing: PricingConfig | null): void {
     this.update({ pricing });
   }
 
-  /** The official list price for the current model, if there is a verified preset. */
-  readonly preset = computed(() => presetFor(this.session.model()));
+  /** Sets the prices of a model of the comparison. For the primary model it is `setPricing`. */
+  setModelPricing(model: string, pricing: PricingConfig | null): void {
+    if (model === this.effective().model) {
+      this.setPricing(pricing);
+    } else {
+      this.update({ pricingByModel: { ...this.draft().pricingByModel, [model]: pricing } });
+    }
+  }
+
+  /** The prices the experimenter chose for a model. */
+  pricingOf(model: string): PricingConfig | null {
+    return model === this.effective().model
+      ? this.draft().pricing
+      : (this.draft().pricingByModel[model] ?? null);
+  }
+
+  /** The official list price that applies today to the header model, if there is a verified preset. */
+  readonly preset = computed(() => applicablePreset(this.session.model()));
+
+  /** Every verified price schedule of a model (historical and future ones included). */
+  schedulesOf(model: string) {
+    return presetsFor(model);
+  }
+
+  /** The schedule that applies today to a model, if one is verified. */
+  applicableFor(model: string) {
+    return applicablePreset(model);
+  }
 
   async start(): Promise<void> {
     if (!this.canStart()) {
@@ -127,6 +231,8 @@ export class BenchmarkStore {
     this.controller = new AbortController();
     this.error.set(null);
     this.result.set(null);
+    this.focusModel.set(null);
+    this.focusCondition.set(null);
     this.running.set(true);
     this.view.benchmarkRunning.set(true);
     try {

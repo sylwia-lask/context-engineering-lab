@@ -1,4 +1,5 @@
 import { Rng } from '../shared/rng';
+import { activeModels } from './experiment';
 import type { BenchmarkConfig, StrategySelection } from './types';
 
 export interface Plan {
@@ -6,6 +7,14 @@ export interface Plan {
   readonly repetition: number;
   /** 1-based position inside the repetition. */
   readonly position: number;
+  /** The model of this run. Every run of a benchmark with one active model has the same one. */
+  readonly model: string;
+  readonly selection: StrategySelection;
+}
+
+/** One experimental cell: an active model and one selected condition. */
+interface Cell {
+  readonly model: string;
   readonly selection: StrategySelection;
 }
 
@@ -53,7 +62,11 @@ export interface OrderPlan {
 }
 
 /**
- * The order of runs. Every repetition covers every condition once.
+ * The order of runs. Every repetition covers every EXPERIMENTAL CELL once. A cell is an active model
+ * together with one selected condition (strategy configuration, control or hybrid architecture), so
+ * with a single active model the cells are the conditions and the design is the one it always was.
+ * Balancing works on the complete set of cells: with m models and k conditions the Williams design has
+ * n = m x k positions, hence n rows (n even) or 2n rows (n odd).
  *  - fixed: the order the strategies were selected, every repetition.
  *  - random: a seeded shuffle per repetition. Reproducible but not balanced.
  *  - counterbalanced: the conditions are first labelled by a seeded shuffle, then repetition r uses
@@ -61,8 +74,15 @@ export interface OrderPlan {
  *    the number of rows. Otherwise the leftover repetitions are an incomplete block, and `note` says so.
  */
 export function planOrder(config: BenchmarkConfig): OrderPlan {
-  const items = [...config.strategies];
+  const models = activeModels(config);
+  const items: Cell[] = models.flatMap((model) =>
+    config.strategies.map((selection) => ({ model, selection })),
+  );
   const n = items.length;
+  const cellNote =
+    models.length > 1
+      ? ` Order is over ${n} experimental cells (${models.length} models x ${config.strategies.length} conditions).`
+      : '';
   const plans: Plan[] = [];
   let rows = 1;
   let balanced = n <= 1;
@@ -84,7 +104,7 @@ export function planOrder(config: BenchmarkConfig): OrderPlan {
       'Seeded random order per repetition: reproducible, but positions are balanced only in expectation.';
   }
   for (let repetition = 1; repetition <= config.repetitions; repetition++) {
-    let order: StrategySelection[];
+    let order: Cell[];
     if (config.order === 'random') {
       order = shuffled(items, new Rng(config.seed * 1000 + repetition));
     } else if (config.order === 'counterbalanced') {
@@ -92,11 +112,11 @@ export function planOrder(config: BenchmarkConfig): OrderPlan {
     } else {
       order = [...items];
     }
-    order.forEach((selection, i) =>
-      plans.push({ runIndex: plans.length + 1, repetition, position: i + 1, selection }),
+    order.forEach(({ model, selection }, i) =>
+      plans.push({ runIndex: plans.length + 1, repetition, position: i + 1, model, selection }),
     );
   }
-  return { plans, balanced, rotations: rows, note };
+  return { plans, balanced, rotations: rows, note: note + cellNote };
 }
 
 export const planRuns = (config: BenchmarkConfig): Plan[] => [...planOrder(config).plans];

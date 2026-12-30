@@ -366,7 +366,7 @@ describe('exports of the new measurements', () => {
       /does not isolate the cost of decision making/,
     );
     expect(summary.methodology.memoryClassificationCaveat).toMatch(/does not prove/);
-    expect(summary.schemaVersion).toBe(3);
+    expect(summary.schemaVersion).toBe(4);
     expect(summary.provenance.build).toMatchObject({ genaiSdkVersion: expect.any(String) });
     expect(summary.provenance.build.gitCommit).toEqual(expect.any(String));
     expect(JSON.stringify(summary)).not.toContain(FAKE_KEY);
@@ -417,7 +417,7 @@ describe('exports of the new measurements', () => {
     const turns = lines.map((l) => JSON.parse(l)).filter((l) => l.type === 'turn');
     expect(turns.some((t) => t.memoryAnalysis?.classification === 'strong')).toBe(true);
     const header = JSON.parse(lines[0]);
-    expect(header.schemaVersion).toBe(3);
+    expect(header.schemaVersion).toBe(4);
     expect(header.provenance.build).toBeDefined();
   });
 

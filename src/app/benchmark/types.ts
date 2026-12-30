@@ -15,6 +15,10 @@ import type { MemoryAnalysis } from '../scenarios/memory-dependence';
 import type { Efficiency, ResourceAccounting } from './accounting';
 import type { HardConstraintMetrics, MemoryBreakdown } from './decision-quality';
 import type { PricingConfig } from './pricing';
+import type { PricingPlan } from './pricing-plan';
+import { HYBRID_IDS, isHybridId, type ArchitectureId } from '../agent/hybrid/ids';
+import type { HybridTurnDetails } from '../agent/hybrid/types';
+import type { ExtractionDiagnostics } from '../evaluation/state-comparison';
 import type { UsageTotals } from './usage-totals';
 import type { Provenance } from './provenance';
 
@@ -32,17 +36,33 @@ import type { Provenance } from './provenance';
 export const REFERENCE_ID = 'fresh-reference';
 export const STATELESS_ID = 'current-message-only';
 
-export type ConditionKind = 'strategy' | 'informed-reference' | 'stateless-baseline';
+export { HYBRID_IDS, isHybridId };
+
+/**
+ * What a condition is. A hybrid architecture is a separate experimental family. It is not a context
+ * strategy, and it is not a control.
+ */
+export type ConditionKind =
+  'strategy' | 'informed-reference' | 'stateless-baseline' | 'hybrid-architecture';
 
 export function conditionOf(id: string): ConditionKind {
   return id === REFERENCE_ID
     ? 'informed-reference'
     : id === STATELESS_ID
       ? 'stateless-baseline'
-      : 'strategy';
+      : isHybridId(id)
+        ? 'hybrid-architecture'
+        : 'strategy';
 }
 
-export const isControl = (id: string): boolean => conditionOf(id) !== 'strategy';
+/** The two control conditions. Hybrid architectures and strategies are not controls. */
+export const isControl = (id: string): boolean => {
+  const kind = conditionOf(id);
+  return kind === 'informed-reference' || kind === 'stateless-baseline';
+};
+
+/** True for a condition that has strategy settings and a registered context strategy. */
+export const isContextStrategy = (id: string): boolean => conditionOf(id) === 'strategy';
 
 export const CONDITION_NAMES: Record<string, string> = {
   [REFERENCE_ID]: 'Informed reference (fresh context, restated requirements)',
@@ -59,7 +79,15 @@ export interface StrategySelection {
 export type OrderPolicy = 'fixed' | 'random' | 'counterbalanced';
 
 export interface BenchmarkConfig {
+  /**
+   * The primary model: the model selected in the header. A benchmark without model comparison uses
+   * only this model. With comparison it is the first of the active models.
+   */
   readonly model: string;
+  /** Opt-in. When false, comparisonModels is ignored everywhere: execution, estimates, limits, results. */
+  readonly compareModels: boolean;
+  /** The additional models of a comparison, besides model. Only used while compareModels is true. */
+  readonly comparisonModels: readonly string[];
   readonly scenarioId: string;
   readonly length: ScenarioLength;
   readonly datasetProfile: DatasetProfile;
@@ -101,7 +129,10 @@ export interface BenchmarkConfig {
   readonly requestTimeoutMs: number | null;
   /** Only the settings the user chose. A missing field is the provider default. */
   readonly generation: GenerationSettings;
+  /** The prices of the primary model. */
   readonly pricing: PricingConfig | null;
+  /** The prices of the additional comparison models, by model ID. Only used while comparing. */
+  readonly pricingByModel: Readonly<Record<string, PricingConfig | null>>;
   /**
    * For scenarios with injected filler: the approximate amount of filler context in tokens. Null: the
    * scenario's own sizes. The measured prompt sizes are recorded per turn, this is only a target.
@@ -116,6 +147,8 @@ export interface BenchmarkConfig {
 
 export const DEFAULT_BENCHMARK_CONFIG: BenchmarkConfig = {
   model: 'gemini-3.5-flash-lite',
+  compareModels: false,
+  comparisonModels: [],
   scenarioId: 'conference-speaker',
   length: 'short',
   datasetProfile: 'small',
@@ -135,6 +168,7 @@ export const DEFAULT_BENCHMARK_CONFIG: BenchmarkConfig = {
   requestTimeoutMs: 120_000,
   generation: {},
   pricing: null,
+  pricingByModel: {},
   contextTargetTokens: null,
   keepRequestSnapshots: true,
 };
@@ -195,8 +229,15 @@ export interface TurnResult {
   readonly claim: ClaimDiagnostic | null;
   /** Prompt tokens reported for the first main request of the final attempt: the measured context size. */
   readonly contextTokensAtStart: number | null;
-  /** Extracted state versus expected constraints, for the structured state strategy only. */
+  /** Extracted state versus expected constraints, for Structured State and the hybrid architectures. */
   readonly stateMismatches: readonly StateMismatch[] | null;
+  /**
+   * Hybrid architectures only: the extraction mismatches grouped by kind, and the selection intent
+   * against the scenario. Evaluator side. Never fed back to the agent or the solver.
+   */
+  readonly extractionDiagnostics: ExtractionDiagnostics | null;
+  /** Hybrid architectures only: the production-side record of the turn (input, output, solver, timings). */
+  readonly hybrid: HybridTurnDetails | null;
   /** Derived strategy state after the turn: the summary or the structured state. */
   readonly strategyState: StrategyStateView | null;
   readonly metrics: UsageTotals;
@@ -256,7 +297,18 @@ export interface RunRecord {
   readonly repetition: number;
   /** 1-based position of this run inside its repetition (its execution position in the block). */
   readonly positionInRepetition: number;
-  /** The strategy implementation, or the control ID. */
+  /** The model every request of this run was sent to (the requested model ID). */
+  readonly model: string;
+  /** The distinct model versions the provider reported for this run's responses. Empty: none reported. */
+  readonly modelVersions: readonly string[];
+  /** The architecture: the LLM tool agent, or one of the hybrid architectures. */
+  readonly architecture: ArchitectureId;
+  /**
+   * The identity of the complete experimental cell: model, architecture and condition configuration.
+   * Results are grouped by this, so two models, two architectures or two configurations never merge.
+   */
+  readonly cellId: string;
+  /** The strategy implementation, the control ID, or the hybrid architecture ID. */
   readonly strategyId: string;
   /**
    * The identity of the condition: the strategy ID plus every setting that differs from its default
@@ -295,11 +347,22 @@ export type BenchmarkStatus = 'running' | 'completed' | 'cancelled' | 'budget-ex
 export type BudgetReason = 'requests' | 'tokens' | 'usd' | 'usd-unestimable' | 'usd-needs-pricing';
 
 export interface BenchmarkResult {
-  readonly schemaVersion: 3;
+  readonly schemaVersion: 4;
   readonly status: BenchmarkStatus;
   readonly startedAt: string;
   readonly finishedAt: string | null;
   readonly config: BenchmarkConfig;
+  /**
+   * Whether model comparison was enabled and which models were ACTIVE (executed). Models that were
+   * configured but inactive are not listed: they never take part in a benchmark.
+   */
+  readonly modelComparison: {
+    readonly enabled: boolean;
+    readonly primaryModel: string;
+    readonly activeModels: readonly string[];
+  };
+  /** The prices this benchmark used, frozen when it started. */
+  readonly pricingPlan: PricingPlan;
   readonly provenance: Provenance;
   readonly versions: {
     readonly datasetVersion: string;
@@ -313,8 +376,11 @@ export interface BenchmarkResult {
     readonly runIndex: number;
     readonly repetition: number;
     readonly position: number;
+    readonly model: string;
+    readonly architecture: ArchitectureId;
     readonly strategyId: string;
     readonly configId: string;
+    readonly cellId: string;
   }[];
   /** Whether the planned order is balanced, and why not if it is not. */
   readonly orderBalance: {
@@ -349,6 +415,7 @@ export interface Progress {
   readonly completedRuns: number;
   readonly strategyId: string;
   readonly configId: string;
+  readonly model: string;
   readonly strategyName: string;
   readonly repetition: number;
   readonly turnIndex: number;

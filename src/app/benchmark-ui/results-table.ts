@@ -6,7 +6,7 @@ import {
   SCOPE_LABELS,
   type ResourceScope,
 } from '../benchmark/accounting';
-import { summarizeStrategies, splitReference, type StrategySummary } from '../benchmark/aggregate';
+import { splitReference, type StrategySummary } from '../benchmark/aggregate';
 import { constraintRows, MEMORY_GROUPS } from '../benchmark/decision-quality';
 import { describeCost } from '../benchmark/pricing';
 import type { RunRecord } from '../benchmark/types';
@@ -19,7 +19,7 @@ import {
   formatUsd,
 } from '../shared/format';
 import { BenchmarkStore } from '../state/benchmark.store';
-import { strategyStyle } from './meta';
+import { cellStyle } from './meta';
 
 const ratio = (a: number, b: number) => `${a}/${b} (${formatPercent(b === 0 ? null : a / b, 1)})`;
 
@@ -50,6 +50,12 @@ const MEASURES = [
     @if (groups(); as g) {
       <section class="bm-card" aria-label="Results by strategy">
         <h2>Results by strategy</h2>
+        @if (store.result(); as executed) {
+          <p class="hint mono" aria-label="Executed models">
+            {{ executed.modelComparison.enabled ? 'Models compared' : 'Model' }}:
+            {{ executed.modelComparison.activeModels.join(', ') }}
+          </p>
+        }
         @if (g.strategies.length === 0 && g.reference.length === 0) {
           <p class="hint">No results yet. Configure a benchmark and press Start.</p>
         } @else {
@@ -111,7 +117,7 @@ const MEASURES = [
                 </tr>
               </thead>
               <tbody>
-                @for (s of g.strategies; track s.configId) {
+                @for (s of g.strategies; track s.cellId) {
                   <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ s }" />
                 }
                 @if (g.reference.length > 0) {
@@ -123,7 +129,7 @@ const MEASURES = [
                       they skip the unscored turns on purpose.
                     </th>
                   </tr>
-                  @for (s of g.reference; track s.configId) {
+                  @for (s of g.reference; track s.cellId) {
                     <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ s }" />
                   }
                 }
@@ -139,6 +145,9 @@ const MEASURES = [
             the turn that triggered them.
           </p>
           <p class="hint">{{ orderNote() }}</p>
+          @for (note of pricingNotes(); track note) {
+            <p class="bm-warn" role="note">{{ note }}</p>
+          }
         }
       </section>
       @if (g.strategies.length + g.reference.length > 0) {
@@ -169,11 +178,10 @@ const MEASURES = [
                 </tr>
               </thead>
               <tbody>
-                @for (s of g.strategies.concat(g.reference); track s.configId) {
+                @for (s of g.strategies.concat(g.reference); track s.cellId) {
                   <tr>
                     <th scope="row">
-                      <i class="swatch" [style.background]="color(s.configId)"></i
-                      >{{ s.strategyName }}
+                      <i class="swatch" [style.background]="color(s)"></i>{{ s.strategyName }}
                     </th>
                     <td>{{ runStates(s) }}</td>
                     <td>
@@ -233,11 +241,10 @@ const MEASURES = [
                 </tr>
               </thead>
               <tbody>
-                @for (s of g.strategies.concat(g.reference); track s.configId) {
+                @for (s of g.strategies.concat(g.reference); track s.cellId) {
                   <tr>
                     <th scope="row">
-                      <i class="swatch" [style.background]="color(s.configId)"></i
-                      >{{ s.strategyName }}
+                      <i class="swatch" [style.background]="color(s)"></i>{{ s.strategyName }}
                     </th>
                     @for (k of memoryColumns; track k) {
                       <td>
@@ -260,19 +267,35 @@ const MEASURES = [
       }
     }
     <ng-template #row let-s="s">
-      <tr [class.open]="isOpen(s.configId)">
+      <tr [class.open]="isOpen(s.cellId)">
         <th scope="row">
           <button
             type="button"
             class="bm-link"
-            [attr.aria-expanded]="isOpen(s.configId)"
-            (click)="toggle(s.configId)"
+            [attr.aria-expanded]="isOpen(s.cellId)"
+            (click)="toggle(s.cellId)"
           >
-            <span aria-hidden="true">{{ isOpen(s.configId) ? '▾' : '▸' }}</span>
-            <i class="swatch" [style.background]="color(s.configId)"></i>{{ s.strategyName }}
+            <span aria-hidden="true">{{ isOpen(s.cellId) ? '▾' : '▸' }}</span>
+            <i class="swatch" [style.background]="color(s)"></i>{{ s.strategyName }}
           </button>
           @if (executionNote(s); as note) {
             <span class="bm-tag" [title]="note.title">{{ note.text }}</span>
+          }
+          @if (s.architecture !== 'llm-tool-agent') {
+            <span
+              class="bm-tag"
+              title="A hybrid architecture: the model interprets requirements and TypeScript selects the flight. Not a context strategy."
+              >hybrid</span
+            >
+          }
+          @if (s.modelVersionDiffers) {
+            <span
+              class="bm-tag warn"
+              [title]="
+                'Requested ' + s.model + ', the provider reported ' + s.modelVersions.join(', ')
+              "
+              >version differs</span
+            >
           }
           @if (s.incompleteRuns > 0) {
             <span class="bm-tag warn">{{ s.incompleteRuns }} incomplete</span>
@@ -290,7 +313,7 @@ const MEASURES = [
         <td>{{ scopedLatency(s) }}</td>
         <td [title]="costNote(scopeTotals(s))">{{ scopedCost(s) }}</td>
       </tr>
-      @if (isOpen(s.configId)) {
+      @if (isOpen(s.cellId)) {
         <tr class="bm-detail">
           <td colspan="9">
             <div class="bm-panel" role="group" [attr.aria-label]="'Details of ' + s.strategyName">
@@ -525,7 +548,7 @@ const MEASURES = [
   `,
 })
 export class ResultsTable {
-  private readonly store = inject(BenchmarkStore);
+  protected readonly store = inject(BenchmarkStore);
   private readonly open = signal<ReadonlySet<string>>(new Set());
   protected readonly scope = signal<ResourceScope>('all');
   protected readonly scopes = RESOURCE_SCOPES;
@@ -537,15 +560,22 @@ export class ResultsTable {
   protected readonly measures = MEASURES;
   protected readonly groups = computed(() => {
     const result = this.store.result();
-    return result ? splitReference(summarizeStrategies(result)) : null;
+    return result ? splitReference(this.store.visibleSummaries()) : null;
   });
+  /** Notes about frozen prices that are not the schedule applying on the start date. */
+  protected readonly pricingNotes = computed(() =>
+    Object.values(this.store.result()?.pricingPlan.models ?? {}).flatMap((m) =>
+      m.differsFromApplicable ? m.notes.filter((n) => n.startsWith('Estimates use')) : [],
+    ),
+  );
   protected readonly orderNote = computed(() => this.store.result()?.orderBalance.note ?? '');
   protected readonly count = formatCount;
   protected readonly latency = formatLatency;
   protected readonly ratio = ratio;
   protected readonly usd = (v: number | null) => (v === null ? '—' : formatUsd(v));
   protected readonly perCorrect = (v: number | null) => (v === null ? '—' : formatCount(v));
-  protected readonly color = (id: string) => strategyStyle(id).color;
+  protected readonly color = (s: StrategySummary) =>
+    cellStyle(s.configId, this.store.modelIndex(s.model)).color;
 
   protected isOpen(id: string): boolean {
     return this.open().has(id);
@@ -701,6 +731,10 @@ export class ResultsTable {
   }
 
   protected overhead(r: RunRecord): number {
+    // A hybrid architecture has no strategy overhead: its one extraction request per turn is the request.
+    if (r.architecture !== 'llm-tool-agent') {
+      return 0;
+    }
     return (
       r.metrics.requestsByPurpose.summarization + r.metrics.requestsByPurpose['state-extraction']
     );

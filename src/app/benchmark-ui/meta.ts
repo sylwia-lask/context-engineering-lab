@@ -11,6 +11,8 @@ const STYLES: Record<
   'tool-pruning': { color: '#f472b6', marker: 'triangle' },
   summarization: { color: '#2dd4bf', marker: 'diamond' },
   'structured-state': { color: '#a78bfa', marker: 'cross' },
+  'hybrid-full-history': { color: '#facc15', marker: 'diamond' },
+  'hybrid-incremental-state': { color: '#4ade80', marker: 'triangle' },
   [REFERENCE_ID]: { color: '#9aa6c8', marker: 'ring' },
   [STATELESS_ID]: { color: '#c8b49a', marker: 'ring' },
 };
@@ -32,6 +34,32 @@ export function strategyStyle(id: string) {
     return VARIANT_STYLES[base] ?? { color: '#e8ecf8', marker: 'square' as Marker };
   }
   return { color: '#e8ecf8', marker: 'circle' as Marker };
+}
+
+const MARKERS: readonly Marker[] = ['circle', 'square', 'triangle', 'diamond', 'cross', 'ring'];
+
+/** Lightens a #rrggbb color toward white. `amount` is 0 to 1. */
+function lighten(hex: string, amount: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c: number) => Math.round(c + (255 - c) * amount);
+  const channel = (shift: number) => mix((n >> shift) & 255);
+  return `#${[16, 8, 0].map((s) => channel(s).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The style of one experimental cell. The condition decides the base color. A second model gets a
+ * lighter color and another marker, so the same condition under two models is never drawn twice alike.
+ * The first model keeps the exact style the condition has in a single-model benchmark.
+ */
+export function cellStyle(configId: string, modelIndex: number) {
+  const base = strategyStyle(configId);
+  if (modelIndex <= 0) {
+    return base;
+  }
+  return {
+    color: lighten(base.color, Math.min(0.65, 0.3 * modelIndex)),
+    marker: MARKERS[(MARKERS.indexOf(base.marker) + modelIndex) % MARKERS.length],
+  };
 }
 
 /** Text, symbol and color for each outcome. The text is always shown, so color is never the only signal. */

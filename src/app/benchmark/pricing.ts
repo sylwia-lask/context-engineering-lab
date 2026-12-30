@@ -18,11 +18,27 @@ export interface PricingConfig {
    * Gemini reports thinking tokens separately from output tokens, so they are never counted twice.
    */
   readonly thinkingPerMillion: number | null;
+  /**
+   * The stable ID of the preset these prices came from (see PricingPreset.presetId). Absent for prices
+   * that were typed in by hand. A hand edit of a preset's prices must drop it.
+   */
+  readonly presetId?: string | null;
 }
 
 export interface PricingPreset {
+  /**
+   * Stable identity of this price schedule: model, tier and schedule, for example
+   * `gemini-3.8-flash:standard:through-2026-12-31`. It never changes once published.
+   */
+  readonly presetId: string;
   readonly model: string;
+  /** Only the Standard paid tier is modelled. */
+  readonly tier: 'standard';
   readonly config: PricingConfig;
+  /** First day (inclusive, YYYY-MM-DD, UTC calendar date) the schedule applies. Null: no start is documented. */
+  readonly effectiveFrom: string | null;
+  /** Last day (inclusive, YYYY-MM-DD) the schedule applies. Null: no end is documented. */
+  readonly effectiveUntil: string | null;
   readonly sourceUrl: string;
   /** The date the numbers were checked against the official page. */
   readonly verifiedOn: string;
@@ -30,46 +46,139 @@ export interface PricingPreset {
 }
 
 const SOURCE = 'https://ai.google.dev/gemini-api/docs/pricing';
+const SOURCE_3_8 = 'https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash';
+
+const FLASH_3_8_NOTE =
+  'Standard tier, paid, text input. Output price includes thinking tokens. Cache storage fees are not modelled. ' +
+  'The page says "through December 31, 2026" and "starting January 1, 2027" without naming a time zone: the app compares UTC calendar dates.';
 
 /**
- * Presets were read from the official Gemini API pricing page: Standard tier, paid, text input.
+ * Presets were read from the official Gemini API pages: Standard tier, paid, text input.
  * Prices change. Check the source before quoting a cost, and never treat free-tier use as free inference.
- * gemini-3.6-flash and gemini-3.8-flash are not listed: their listed price changes on 2027-01-01.
- * Enter their prices by hand.
+ * gemini-3.6-flash is not listed: its price schedule was not verified. Enter its prices by hand.
+ * A model with several schedules (gemini-3.8-flash) has one preset per schedule. The applicable one is
+ * suggested by date, and the others stay available in the advanced pricing settings.
  */
 export const PRICING_PRESETS: readonly PricingPreset[] = [
   {
+    presetId: 'gemini-3.5-flash-lite:standard:current',
     model: 'gemini-3.5-flash-lite',
+    tier: 'standard',
     config: {
       label: 'Gemini 3.5 Flash-Lite, Standard, paid',
       inputPerMillion: 0.3,
       cachedInputPerMillion: 0.03,
       outputPerMillion: 2.5,
       thinkingPerMillion: null,
+      presetId: 'gemini-3.5-flash-lite:standard:current',
     },
+    effectiveFrom: null,
+    effectiveUntil: null,
     sourceUrl: SOURCE,
     verifiedOn: '2026-12-29',
     note: 'Output price includes thinking tokens. Cache storage fees are not modelled.',
   },
   {
+    presetId: 'gemini-3.1-flash-lite:standard:current',
     model: 'gemini-3.1-flash-lite',
+    tier: 'standard',
     config: {
       label: 'Gemini 3.1 Flash-Lite, Standard, paid',
       inputPerMillion: 0.25,
       cachedInputPerMillion: 0.025,
       outputPerMillion: 1.5,
       thinkingPerMillion: null,
+      presetId: 'gemini-3.1-flash-lite:standard:current',
     },
+    effectiveFrom: null,
+    effectiveUntil: null,
     sourceUrl: SOURCE,
     verifiedOn: '2026-12-29',
     note: 'Output price includes thinking tokens. Text input rate. Cache storage fees are not modelled.',
   },
+  {
+    presetId: 'gemini-3.8-flash:standard:through-2026-12-31',
+    model: 'gemini-3.8-flash',
+    tier: 'standard',
+    config: {
+      label: 'Gemini 3.8 Flash, Standard, paid, through 2026-12-31',
+      inputPerMillion: 0.75,
+      cachedInputPerMillion: 0.075,
+      outputPerMillion: 3.75,
+      thinkingPerMillion: null,
+      presetId: 'gemini-3.8-flash:standard:through-2026-12-31',
+    },
+    effectiveFrom: null,
+    effectiveUntil: '2026-12-31',
+    sourceUrl: SOURCE_3_8,
+    verifiedOn: '2026-12-29',
+    note: FLASH_3_8_NOTE,
+  },
+  {
+    presetId: 'gemini-3.8-flash:standard:from-2027-01-01',
+    model: 'gemini-3.8-flash',
+    tier: 'standard',
+    config: {
+      label: 'Gemini 3.8 Flash, Standard, paid, from 2027-01-01',
+      inputPerMillion: 1.5,
+      cachedInputPerMillion: 0.15,
+      outputPerMillion: 7.5,
+      thinkingPerMillion: null,
+      presetId: 'gemini-3.8-flash:standard:from-2027-01-01',
+    },
+    effectiveFrom: '2027-01-01',
+    effectiveUntil: null,
+    sourceUrl: SOURCE_3_8,
+    verifiedOn: '2026-12-29',
+    note: FLASH_3_8_NOTE,
+  },
 ];
 
-export function presetFor(model: string): PricingPreset | undefined {
-  return PRICING_PRESETS.find((p) => p.model === model);
+/** The UTC calendar date, YYYY-MM-DD, of a moment. */
+export const utcDate = (at: Date | string): string =>
+  (typeof at === 'string' ? at : at.toISOString()).slice(0, 10);
+
+/** Every schedule of a model, earliest first. */
+export function presetsFor(model: string): PricingPreset[] {
+  return PRICING_PRESETS.filter((p) => p.model === model.trim()).sort((a, b) =>
+    (a.effectiveFrom ?? '').localeCompare(b.effectiveFrom ?? ''),
+  );
 }
 
+/** True when the schedule applies on that UTC calendar date. Both ends are inclusive. */
+export function presetAppliesOn(preset: PricingPreset, at: Date | string): boolean {
+  const day = utcDate(at);
+  return (
+    (preset.effectiveFrom === null || day >= preset.effectiveFrom) &&
+    (preset.effectiveUntil === null || day <= preset.effectiveUntil)
+  );
+}
+
+/** The schedule that applies to a model on a date, or undefined when none is known. */
+export function applicablePreset(model: string, at: Date | string = new Date()) {
+  return presetsFor(model).find((p) => presetAppliesOn(p, at));
+}
+
+export function presetById(presetId: string | null | undefined): PricingPreset | undefined {
+  return PRICING_PRESETS.find((p) => p.presetId === presetId);
+}
+
+/** The schedule that applies today. Kept for callers that do not care about dates. */
+export function presetFor(model: string): PricingPreset | undefined {
+  return applicablePreset(model);
+}
+
+/** "through 2026-12-31", "from 2027-01-01", "2026-01-01 to 2026-12-31" or "no documented end". */
+export function describeRange(preset: PricingPreset): string {
+  const { effectiveFrom: from, effectiveUntil: until } = preset;
+  return from && until
+    ? `${from} to ${until}`
+    : from
+      ? `from ${from}`
+      : until
+        ? `through ${until}`
+        : 'no documented end date';
+}
 export interface CostEstimate {
   /**
    * Estimated USD of everything that could be priced, or null when nothing could be priced.

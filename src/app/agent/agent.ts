@@ -72,7 +72,7 @@ export interface AgentOptions {
 }
 
 /** Ends a turn early. The failed request has already been recorded. */
-class TurnAbort extends Error {
+export class TurnAbort extends Error {
   constructor(
     readonly error: string,
     readonly failure: TurnFailure,
@@ -93,15 +93,15 @@ export class Agent {
   readonly history = new ConversationHistory();
   readonly tools: FlightTools;
   readonly strategy: ContextStrategy;
-  private records: RequestRecord[] = [];
-  private turnCount = 0;
-  private busy = false;
-  private id = newSessionId();
+  protected records: RequestRecord[] = [];
+  protected turnCount = 0;
+  protected busy = false;
+  protected id = newSessionId();
   /** Incremented by reset(). A turn that started in an earlier epoch must not touch the new session. */
-  private epoch = 0;
+  protected epoch = 0;
   private snapshots: SnapshotStore;
 
-  constructor(private readonly options: AgentOptions) {
+  constructor(protected readonly options: AgentOptions) {
     this.tools = new FlightTools(
       options.datasetProfile ?? 'small',
       options.resultOrder ?? ORIGINAL_ORDER,
@@ -290,7 +290,7 @@ export class Agent {
   }
 
   /** Sends a strategy's own request. It is recorded like any other request. */
-  private async sendOverhead(
+  protected async sendOverhead(
     turnId: string,
     turnIndex: number,
     requestIndex: number,
@@ -400,6 +400,7 @@ export class Agent {
         error: null,
         failureKind: null,
         finishReason: response.finishReason,
+        modelVersion: response.modelVersion ?? null,
         usage: normalizeUsage(response.usageMetadata),
         rawUsageMetadata: sanitizeSnapshot(response.usageMetadata ?? null, secrets),
         responseSnapshot: sanitizeSnapshot(response.raw, secrets),
@@ -412,7 +413,14 @@ export class Agent {
     base: RequestBase,
     latencyMs: number,
     error: string,
-    response: { finishReason: string | null; usageMetadata: unknown; raw: unknown } | undefined,
+    response:
+      | {
+          finishReason: string | null;
+          usageMetadata: unknown;
+          raw: unknown;
+          modelVersion?: string | null;
+        }
+      | undefined,
     secrets: readonly string[],
     detail: { kind: FailureKind; abortedInFlight: boolean },
   ): void {
@@ -428,6 +436,7 @@ export class Agent {
         // The request left the client, so the provider may have processed and billed it.
         providerMayHaveProcessed: true,
         finishReason: response?.finishReason ?? null,
+        modelVersion: response?.modelVersion ?? null,
         usage: normalizeUsage(response?.usageMetadata),
         rawUsageMetadata: sanitizeSnapshot(response?.usageMetadata ?? null, secrets),
         responseSnapshot: response ? sanitizeSnapshot(response.raw, secrets) : null,

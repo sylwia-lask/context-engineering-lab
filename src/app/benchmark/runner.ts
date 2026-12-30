@@ -1,4 +1,6 @@
-import { Agent } from '../agent/agent';
+import { Agent, type AgentOptions } from '../agent/agent';
+import { HybridAgent, type HybridAgentOptions } from '../agent/hybrid/hybrid-agent';
+import { isHybridId } from '../agent/hybrid/ids';
 import { RequestNotSent, failureKindOf } from '../agent/failures';
 import { findFlightById, searchFlightDataset } from '../agent/flights/flights';
 import { DATASET_SEED, DATASET_VERSION, datasetFingerprint } from '../agent/flights/dataset';
@@ -18,7 +20,7 @@ import {
 import { diagnoseClaim } from '../evaluation/claims';
 import { evaluateTurn, type EvaluationDataset } from '../evaluation/engine';
 import { diagnoseSelections, observeSelections } from '../evaluation/selections';
-import { compareState } from '../evaluation/state-comparison';
+import { classifyExtraction, compareState } from '../evaluation/state-comparison';
 import type { TurnEvaluation, Verdict } from '../evaluation/types';
 import { scenarioById } from '../scenarios';
 import { analyzeMemoryDependence } from '../scenarios/memory-dependence';
@@ -28,7 +30,16 @@ import { configurationId, configurationName } from './configuration';
 import { hardConstraintMetrics, memoryBreakdown } from './decision-quality';
 import { injectContext } from './inject';
 import { planOrder, planRuns, type Plan } from './order';
-import { estimateCost } from './pricing';
+import { estimateCost, type PricingConfig } from './pricing';
+import { resolvePricingPlan, type PricingPlan } from './pricing-plan';
+import {
+  activeModels,
+  architectureOf,
+  cellIdOf,
+  modelProblems,
+  normalizeConfig,
+} from './experiment';
+import { checkGenerationForModels } from '../agent/model-capabilities';
 import { buildProvenance, searchSeedFor } from './provenance';
 import { summarizeRequests } from './usage-totals';
 import {
@@ -86,14 +97,20 @@ export class RequestGate implements LlmClient {
       'maxTotalRequests' | 'maxTotalTokens' | 'maxEstimatedUsd' | 'pricing'
     >,
     private readonly signal?: AbortSignal,
+    /**
+     * The prices the spend limit uses for a model. Default: the configured prices for every model.
+     * A benchmark passes the frozen pricing plan here, so a limit never uses a historical or future
+     * comparison schedule and every request is priced with ITS model's prices.
+     */
+    private readonly spendPricing: (model: string) => PricingConfig | null = () => config.pricing,
   ) {}
 
   get cancelled(): boolean {
     return this.signal?.aborted ?? false;
   }
 
-  /** Why no further request may start, or null when one may. */
-  limitReason(): BudgetReason | null {
+  /** Why no further request may start, or null when one may. model is the model of the request about to be sent. */
+  limitReason(model?: string): BudgetReason | null {
     const c = this.config;
     if (this.count >= c.maxTotalRequests) {
       return 'requests';
@@ -102,7 +119,7 @@ export class RequestGate implements LlmClient {
       return 'tokens';
     }
     if (c.maxEstimatedUsd !== null) {
-      if (!c.pricing) {
+      if (!(model === undefined ? c.pricing : this.spendPricing(model))) {
         return 'usd-needs-pricing';
       }
       if (this.spendUnknown) {
@@ -119,7 +136,7 @@ export class RequestGate implements LlmClient {
     if (this.cancelled) {
       throw new RequestNotSent('The benchmark was cancelled.', 'cancelled');
     }
-    const reason = this.limitReason();
+    const reason = this.limitReason(request.model);
     if (reason) {
       this.budgetHit = true;
       this.budgetReason = reason;
@@ -137,11 +154,11 @@ export class RequestGate implements LlmClient {
       }
       throw error;
     }
-    this.account(response);
+    this.account(response, request.model);
     return response;
   }
 
-  private account(response: LlmResponse): void {
+  private account(response: LlmResponse, model: string): void {
     const usage = normalizeUsage(response.usageMetadata);
     const total =
       usage?.totalTokens ??
@@ -151,11 +168,9 @@ export class RequestGate implements LlmClient {
     if (total !== null) {
       this.reportedTokens += total;
     }
-    if (this.config.maxEstimatedUsd !== null && this.config.pricing) {
-      const cost = estimateCost(
-        [{ usage, status: 'ok' } as unknown as RequestRecord],
-        this.config.pricing,
-      );
+    const prices = this.spendPricing(model);
+    if (this.config.maxEstimatedUsd !== null && prices) {
+      const cost = estimateCost([{ usage, status: 'ok' } as unknown as RequestRecord], prices);
       if (cost.usd === null || !cost.complete) {
         // Partial knowledge still counts. But a request we cannot price completely means the spend is
         // no longer known, and we refuse to keep spending blindly.
@@ -297,35 +312,68 @@ export function runMetrics(
 
 /** Runs a whole benchmark. It never throws for a failed run: failures are recorded in the result. */
 export async function runBenchmark(
-  config: BenchmarkConfig,
+  requested: BenchmarkConfig,
   deps: RunnerDeps,
 ): Promise<BenchmarkResult> {
+  const models = activeModels(requested);
+  const notStarted = [
+    ...modelProblems(requested),
+    ...checkGenerationForModels(models, requested.generation).errors,
+  ];
+  if (notStarted.length > 0) {
+    throw new Error(`The benchmark was not started. ${notStarted.join(' ')}`);
+  }
+  // Models that are configured but not active never reach the stored configuration.
+  const config = normalizeConfig(requested);
   const scenario = scenarioById(config.scenarioId).build(config.length, {
     targetContextTokens: config.contextTargetTokens,
   });
+  // Resolved ONCE: a stored result never recalculates its prices.
+  const pricingPlan = resolvePricingPlan(
+    { primaryModel: models[0], pricing: config.pricing, pricingByModel: config.pricingByModel },
+    models,
+  );
   const order = planOrder(config);
   const plans = order.plans;
-  const gate = new RequestGate(deps.client, config, deps.signal);
+  const gate = new RequestGate(
+    deps.client,
+    config,
+    deps.signal,
+    (model) => pricingPlan.models[model]?.spend ?? null,
+  );
   const sleep = deps.sleep ?? defaultSleep;
   const startedAt = new Date().toISOString();
   const runs: RunRecord[] = [];
   const notes: string[] = [order.note];
   let status: BenchmarkResult['status'] = 'running';
   let refusedReason: BudgetReason | null = null;
-  if (config.maxEstimatedUsd !== null && !config.pricing) {
+  const spendUnpriced = models.filter((m) => !pricingPlan.models[m].spend);
+  if (config.maxEstimatedUsd !== null && spendUnpriced.length > 0) {
     refusedReason = 'usd-needs-pricing';
     status = 'budget-exceeded';
-    notes.push(BUDGET_MESSAGES['usd-needs-pricing'](config));
+    notes.push(
+      BUDGET_MESSAGES['usd-needs-pricing'](config) +
+        (models.length > 1 ? ` Missing for: ${spendUnpriced.join(', ')}.` : ''),
+    );
+  }
+  for (const m of models) {
+    notes.push(...pricingPlan.models[m].notes);
   }
   const provenance = buildProvenance(config);
   const fingerprint = datasetFingerprint();
 
   const snapshot = (current?: RunRecord, finishedAt: string | null = null): BenchmarkResult => ({
-    schemaVersion: 3,
+    schemaVersion: 4,
     status,
     startedAt,
     finishedAt,
     config,
+    modelComparison: {
+      enabled: config.compareModels,
+      primaryModel: models[0],
+      activeModels: models,
+    },
+    pricingPlan,
     provenance,
     versions: {
       datasetVersion: DATASET_VERSION,
@@ -338,8 +386,15 @@ export async function runBenchmark(
       runIndex: p.runIndex,
       repetition: p.repetition,
       position: p.position,
+      model: p.model,
+      architecture: architectureOf(p.selection.id),
       strategyId: p.selection.id,
       configId: configurationId(p.selection.id, p.selection.settings),
+      cellId: cellIdOf(
+        p.model,
+        architectureOf(p.selection.id),
+        configurationId(p.selection.id, p.selection.settings),
+      ),
     })),
     orderBalance: { balanced: order.balanced, rotations: order.rotations, note: order.note },
     runs: current ? [...runs, current] : [...runs],
@@ -347,7 +402,8 @@ export async function runBenchmark(
     spend: {
       requests: gate.count,
       reportedTokens: gate.reportedTokens,
-      estimatedUsd: config.pricing && config.maxEstimatedUsd !== null ? gate.estimatedUsd : null,
+      estimatedUsd:
+        config.maxEstimatedUsd !== null && spendUnpriced.length === 0 ? gate.estimatedUsd : null,
       budgetReason: refusedReason ?? gate.budgetReason,
     },
     cancellation: {
@@ -373,12 +429,20 @@ export async function runBenchmark(
         break;
       }
     }
-    const run = await executeRun(plan, scenario, config, deps, gate, sleep, (partial, progress) =>
-      deps.onUpdate?.(snapshot(partial), {
-        ...progress,
-        completedRuns: runs.length,
-        totalRuns: plans.length,
-      }),
+    const run = await executeRun(
+      plan,
+      scenario,
+      config,
+      pricingPlan,
+      deps,
+      gate,
+      sleep,
+      (partial, progress) =>
+        deps.onUpdate?.(snapshot(partial), {
+          ...progress,
+          completedRuns: runs.length,
+          totalRuns: plans.length,
+        }),
     );
     runs.push(run);
     // A failed run does not stop the benchmark: the runs are independent conversations.
@@ -393,6 +457,7 @@ export async function runBenchmark(
       completedRuns: runs.length,
       strategyId: plan.selection.id,
       configId: configurationId(plan.selection.id, plan.selection.settings),
+      model: plan.model,
       strategyName: nameOf(plan.selection.id, plan.selection.settings),
       repetition: plan.repetition,
       turnIndex: 0,
@@ -417,6 +482,7 @@ export async function runBenchmark(
     completedRuns: runs.length,
     strategyId: '',
     configId: '',
+    model: '',
     strategyName: '',
     repetition: 0,
     turnIndex: 0,
@@ -440,19 +506,32 @@ function idsInHistory(agent: Agent): string[] {
 async function executeRun(
   plan: Plan,
   scenario: ScenarioInstance,
-  config: BenchmarkConfig,
+  baseConfig: BenchmarkConfig,
+  pricingPlan: PricingPlan,
   deps: RunnerDeps,
   gate: RequestGate,
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>,
   report: (partial: RunRecord, progress: Omit<Progress, 'completedRuns' | 'totalRuns'>) => void,
 ): Promise<RunRecord> {
+  // Everything inside a run sees ITS model and ITS model's frozen estimate prices. The shared settings
+  // (limits, generation, dataset, search order) are the same for every run.
+  const config: BenchmarkConfig = {
+    ...baseConfig,
+    model: plan.model,
+    pricing: pricingPlan.models[plan.model]?.estimate ?? null,
+  };
+  const architecture = architectureOf(plan.selection.id);
   const condition = conditionOf(plan.selection.id);
   const control = isControl(plan.selection.id);
   const configId = configurationId(plan.selection.id, plan.selection.settings);
   const strategyName = nameOf(plan.selection.id, plan.selection.settings);
-  const strategy = control
-    ? createStrategy('full-history')
-    : createStrategy(plan.selection.id, plan.selection.settings);
+  const hybrid = isHybridId(plan.selection.id);
+  // Controls and hybrid architectures have no context strategy of their own: a plain full-history
+  // strategy stands in for a control, and a hybrid agent brings its own memory.
+  const strategy =
+    control || hybrid
+      ? createStrategy('full-history')
+      : createStrategy(plan.selection.id, plan.selection.settings);
   const retries: RetryRecord[] = [];
   const turns: TurnResult[] = [];
   const sessionIds: string[] = [];
@@ -471,7 +550,7 @@ async function executeRun(
   let retrieved = new Set<string>();
 
   const newAgent = () => {
-    const agent = new Agent({
+    const options: AgentOptions = {
       client: gate,
       systemInstruction: deps.systemInstruction ?? buildSystemPrompt(config.systemPromptVariant),
       getModel: () => config.model,
@@ -486,7 +565,13 @@ async function executeRun(
       getSecrets: deps.getSecrets,
       signal: deps.signal,
       requestTimeoutMs: config.requestTimeoutMs ?? undefined,
-    });
+    };
+    const agent = hybrid
+      ? new HybridAgent({
+          ...options,
+          architecture: plan.selection.id as HybridAgentOptions['architecture'],
+        })
+      : new Agent(options);
     sessionIds.push(agent.sessionId);
     retrieved = new Set<string>();
     return agent;
@@ -507,10 +592,16 @@ async function executeRun(
       runIndex: plan.runIndex,
       repetition: plan.repetition,
       positionInRepetition: plan.position,
+      model: plan.model,
+      modelVersions: [
+        ...new Set(allRecords.flatMap((r) => (r.modelVersion ? [r.modelVersion] : []))),
+      ],
+      architecture,
+      cellId: cellIdOf(plan.model, architecture, configId),
       strategyId: plan.selection.id,
       configId,
       strategyName,
-      strategySettings: control ? {} : strategy.config,
+      strategySettings: control || hybrid ? {} : strategy.config,
       condition,
       isReference: control,
       searchOrder,
@@ -585,6 +676,7 @@ async function executeRun(
       runIndex: plan.runIndex,
       strategyId: plan.selection.id,
       configId,
+      model: plan.model,
       strategyName,
       repetition: plan.repetition,
       turnIndex: index + 1,
@@ -652,6 +744,8 @@ function skippedTurn(
     claim: null,
     contextTokensAtStart: null,
     stateMismatches: null,
+    extractionDiagnostics: null,
+    hybrid: null,
     strategyState: null,
     metrics: summarizeRequests([]),
   };
@@ -741,11 +835,15 @@ async function executeTurn(
       failureKind === 'cancelled' ||
       failureKind === 'budget');
   const modelFailed = failureKind !== null && MODEL_FAILURES.includes(failureKind);
+  // A hybrid architecture decides locally. Its deterministic search and selection are recorded as local
+  // executions (never as model function calls) and are read through the same selectFlight path.
+  const hybrid = agent instanceof HybridAgent ? agent.lastTurn : null;
   const observation = observeSelections(
     finalRecords,
     !infrastructureFailed,
     retrieved,
     modelFailed,
+    outcome.ok && hybrid ? hybrid.toolExecutions : [],
   );
   let evaluation: TurnEvaluation | null = null;
   if (failureKind !== 'cancelled' && failureKind !== 'budget') {
@@ -757,15 +855,35 @@ async function executeTurn(
     observation.validSelections.at(-1) ?? null,
     outcome.ok && turn.requiresSelection,
   );
-  const firstMain = finalRecords.find((r) => r.purpose === 'main');
+  // The measured context size is the prompt of the first request that carries the whole input: the
+  // main request of an LLM agent, or the one extraction request of a hybrid architecture.
+  const firstMain = finalRecords.find((r) => r.purpose === (hybrid ? 'state-extraction' : 'main'));
 
   const state = agent.strategy.describeState();
   const stateMismatches =
-    outcome.ok && agent.strategy.id === 'structured-state' && state?.structuredState
+    outcome.ok &&
+    (agent.strategy.id === 'structured-state' || hybrid !== null) &&
+    state?.structuredState
       ? compareState(
           state.structuredState as Record<string, unknown>,
           turn.expectedConstraints,
           turn.objective,
+        )
+      : null;
+  // Evaluator side, after the decision: how the extraction compares with the expected requirements.
+  const extractionDiagnostics =
+    outcome.ok && hybrid
+      ? classifyExtraction(
+          (state?.structuredState as Record<string, unknown> | undefined) ?? null,
+          {
+            constraints: turn.expectedConstraints,
+            objective: turn.objective,
+            requiresSelection: turn.requiresSelection,
+          },
+          scenarioTurns
+            .slice(0, index)
+            .map((t) => ({ constraints: t.expectedConstraints, objective: t.objective })),
+          hybrid.selectionRequested,
         )
       : null;
 
@@ -806,6 +924,8 @@ async function executeTurn(
     claim,
     contextTokensAtStart: firstMain?.usage?.promptTokens ?? null,
     stateMismatches,
+    extractionDiagnostics,
+    hybrid,
     strategyState: state ? sanitizeSnapshot(state, deps.getSecrets?.() ?? []) : null,
     metrics: summarizeRequests(records, config.pricing),
   };

@@ -48,13 +48,29 @@ export interface Reliability {
 }
 
 export interface StrategySummary {
+  /**
+   * The identity of the complete experimental cell: model, architecture and condition configuration.
+   * Unique among the summaries of one benchmark. Everything groups by this, never by configId alone.
+   */
+  readonly cellId: string;
+  /** The model that received every request of this cell. */
+  readonly model: string;
+  /** The architecture: the LLM tool agent, or a hybrid architecture. */
+  readonly architecture: RunRecord['architecture'];
+  /** The model versions the provider reported for this cell's responses. Empty: none was reported. */
+  readonly modelVersions: readonly string[];
+  /** True when a reported model version differs from the requested model ID. Surfaced, never hidden. */
+  readonly modelVersionDiffers: boolean;
   /** The strategy implementation. Several summaries can share it (the Structured State ablation). */
   readonly strategyId: string;
   /** The identity of this condition. Unique among the summaries of one benchmark. */
   readonly configId: string;
   /** The complete settings of the configuration. */
   readonly settings: Readonly<Record<string, number>>;
+  /** The display name. Includes the model when the benchmark compared several models. */
   readonly strategyName: string;
+  /** The name of the condition alone, without the model. */
+  readonly conditionName: string;
   readonly condition: RunRecord['condition'];
   readonly isReference: boolean;
   /** Every run of this condition, complete or not. */
@@ -167,22 +183,31 @@ function pooledTokens(m: readonly RunRecord['metrics'][]): number | null {
 }
 
 /**
- * One summary per condition, in the order the conditions first ran. A condition is a configuration
- * (configId), not a strategy: two configurations of one strategy get two summaries.
+ * One summary per experimental cell, in the order the cells first ran. A cell is a model, an
+ * architecture and a condition configuration (configId), not a strategy: two configurations of one
+ * strategy, and the same condition under two models, get separate summaries. Measurements of different
+ * cells are never added together.
  */
 export function summarizeStrategies(result: BenchmarkResult): StrategySummary[] {
-  const ids = [...new Set(result.runs.map((r) => r.configId))];
+  const ids = [...new Set(result.runs.map((r) => r.cellId))];
+  const multiModel = result.modelComparison.activeModels.length > 1;
   return ids.map((id) => {
-    const runs = result.runs.filter((r) => r.configId === id);
+    const runs = result.runs.filter((r) => r.cellId === id);
     const complete = runs.filter((r) => r.metrics.complete);
     const m = complete.map((r) => r.metrics);
     const accounting = combineAccounting(
       m.map((x) => x.accounting),
       result.config.pricing,
     );
+    const versions = [...new Set(runs.flatMap((r) => r.modelVersions))];
     return {
+      cellId: id,
+      model: runs[0].model,
+      architecture: runs[0].architecture,
+      modelVersions: versions,
+      modelVersionDiffers: versions.some((v) => v !== runs[0].model),
       strategyId: runs[0].strategyId,
-      configId: id,
+      configId: runs[0].configId,
       settings: runs[0].strategySettings,
       accounting,
       accountingAllRuns: combineAccounting(
@@ -198,7 +223,10 @@ export function summarizeStrategies(result: BenchmarkResult): StrategySummary[] 
         runs.map((r) => r.metrics.hardConstraints),
       ),
       memoryBreakdown: mergeMemoryBreakdowns(m.map((x) => x.memoryBreakdown)),
-      strategyName: runs[0].strategyName,
+      strategyName: multiModel
+        ? `${runs[0].strategyName} · ${runs[0].model}`
+        : runs[0].strategyName,
+      conditionName: runs[0].strategyName,
       condition: runs[0].condition,
       isReference: runs[0].isReference,
       runs,
