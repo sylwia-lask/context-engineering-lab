@@ -75,12 +75,6 @@ import { formatCount } from '../shared/format';
         the benchmark when the spend can no longer be estimated (a response without usage, or a
         request that timed out), because it would otherwise continue blindly.
       </p>
-      @if (store.draft().maxEstimatedUsd !== null && !store.draft().pricing) {
-        <p class="bm-warn" role="alert">
-          An estimated spend limit needs prices. Choose a price preset or enter prices, or clear the
-          limit. Without prices the benchmark will not send a request.
-        </p>
-      }
       <p class="bm-warn" role="note">
         A benchmark sends real requests with your API key. It consumes API quota and may incur
         charges. Nothing starts until you press Start. The maximum counts include strategy overhead:

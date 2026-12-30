@@ -11,10 +11,11 @@ import {
   HYBRID_FULL_HISTORY_INSTRUCTION,
   HYBRID_INCREMENTAL_INSTRUCTION,
   HYBRID_REQUIREMENTS_SCHEMA,
+  carryForward,
   parseHybridRequirements,
-  stateOf,
+  type PendingExpiry,
 } from './requirements';
-import type { HybridRequirements, HybridTurnDetails } from './types';
+import { SEARCH_APPLIED_OUTCOMES, type HybridRequirements, type HybridTurnDetails } from './types';
 
 /**
  * The turn loop of the hybrid architectures. One ordinary turn is:
@@ -39,19 +40,24 @@ import type { HybridRequirements, HybridTurnDetails } from './types';
  * Injected context (controlled context length experiments): F reads the text of injected user and
  * assistant messages and does NOT read injected tool calls or tool output (they hold flight lists).
  * G ignores injected context entirely, because it has no history channel. Both are documented in
- * METHODOLOGY.md.
+ * docs/METHODOLOGY.md.
  */
 class HybridMemory implements ContextStrategy {
   readonly name: string;
   readonly config = {};
   /** G only: the previous extracted state. This is the architecture's one memory. */
   state: TravelState = structuredClone(EMPTY_TRAVEL_STATE);
+  /**
+   * G only: requirements the user limited to the current search that no search has applied yet, with the
+   * value that returns when they end. Derived from the model's own extraction, never from a scenario.
+   */
+  pending: PendingExpiry = {};
   /** The latest validated extraction, kept only for the inspector and the evaluator. Never read back. */
   last: HybridRequirements | null = null;
 
   constructor(
     readonly id: string,
-    private readonly incremental: boolean,
+    readonly incremental: boolean,
   ) {
     this.name = incremental
       ? 'Incremental state + deterministic selection'
@@ -70,8 +76,18 @@ class HybridMemory implements ContextStrategy {
     }
     this.last = null;
   }
+  /** Everything a failed turn must undo: the state and the pending expiries. */
+  snapshot(): { state: TravelState; pending: PendingExpiry } {
+    return { state: structuredClone(this.state), pending: structuredClone(this.pending) };
+  }
+  restore(saved: { state: TravelState; pending: PendingExpiry }): void {
+    this.state = structuredClone(saved.state);
+    this.pending = structuredClone(saved.pending);
+    this.last = null;
+  }
   reset(): void {
     this.state = structuredClone(EMPTY_TRAVEL_STATE);
+    this.pending = {};
     this.last = null;
   }
   describeState(): StrategyStateView | null {
@@ -169,11 +185,11 @@ export class HybridAgent extends Agent {
     // A failed turn is undone completely: history, selection and the incremental state.
     const historyLengthBefore = this.history.length;
     const selectionBefore = this.tools.selectedFlightId;
-    const memoryBefore = this.memory.saveState();
+    const memoryBefore = this.memory.snapshot();
     const rollback = () => {
       this.history.truncate(historyLengthBefore);
       this.tools.restore(selectionBefore);
-      this.memory.restoreState(memoryBefore);
+      this.memory.restore(memoryBefore);
     };
 
     this.history.append(turnId, 'user', { parts: [{ text: userText }] });
@@ -189,10 +205,13 @@ export class HybridAgent extends Agent {
       objective: null,
       objectiveDefaulted: false,
       selectionRequested: null,
+      currentSearchOnly: null,
+      expiredFields: [],
       candidatesRetrieved: null,
       eligibleCandidates: null,
       selectedFlightId: null,
       outcome: null,
+      outcomeDetail: null,
       explanation: null,
       modelLatencyMs: null,
       localComputationMs: 0,
@@ -226,22 +245,39 @@ export class HybridAgent extends Agent {
       try {
         requirements = parseHybridRequirements(raw);
       } catch (error) {
-        this.lastTurn = { ...this.lastTurn, outcome: 'invalid-output' };
+        this.lastTurn = {
+          ...this.lastTurn,
+          outcome: 'invalid-output',
+          outcomeDetail: {
+            kind: 'invalid-output',
+            reason: sanitizeText(error instanceof Error ? error.message : String(error), secrets),
+          },
+        };
         throw error;
       }
       this.memory.last = requirements;
 
       const decision = decide(requirements, this.tools);
+      // Incremental architecture: a requirement limited to one search ends once a search applied it.
+      const carried = carryForward(
+        this.memory.state,
+        this.memory.pending,
+        requirements,
+        SEARCH_APPLIED_OUTCOMES.includes(decision.outcome),
+      );
       this.lastTurn = {
         ...this.lastTurn,
         requirements,
         objective: decision.objective ?? requirements.optimizationObjective,
         objectiveDefaulted: decision.objectiveDefaulted,
         selectionRequested: requirements.selectionRequested,
+        currentSearchOnly: requirements.currentSearchOnly,
+        expiredFields: this.memory.incremental ? carried.expired : [],
         candidatesRetrieved: decision.candidatesRetrieved,
         eligibleCandidates: decision.eligibleCandidates,
         selectedFlightId: decision.flight?.id ?? null,
         outcome: decision.outcome,
+        outcomeDetail: decision.detail,
         explanation: decision.explanation,
         localComputationMs: decision.localComputationMs,
         localOperations: decision.operations,
@@ -249,7 +285,8 @@ export class HybridAgent extends Agent {
       };
       this.history.append(turnId, 'model', { parts: [{ text: decision.reply }] });
       if (this.memory.id === HYBRID_INCREMENTAL_STATE_ID) {
-        this.memory.state = stateOf(requirements);
+        this.memory.state = carried.state;
+        this.memory.pending = { ...carried.pending };
       }
       this.options.onChange?.();
       return { ok: true, reply: decision.reply };

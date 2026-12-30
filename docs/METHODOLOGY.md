@@ -1,6 +1,8 @@
 # Methodology
 
-This document explains what the lab measures, how it scores, and what its numbers do and do not mean. It is written for developers who want to reproduce or extend the experiments. The findings that shaped it are in `REVIEW.md` (the audit) and `REMEDIATION.md` (what was changed).
+This document explains what the lab measures, how it scores, and what its numbers do and do not mean. It is written for developers who want to reproduce or extend the experiments. [EXPERIMENTS.md](EXPERIMENTS.md) describes the protocols, the [README](../README.md) is the overview and [CONTRIBUTING.md](../CONTRIBUTING.md) explains how to extend the lab.
+
+**Contents.** [Research questions](#research-questions) · [Context strategies](#context-strategies) · [Reference conditions](#reference-conditions) · [Interference versus retention](#interference-versus-retention) · [Ground truth design](#ground-truth-design) · [Ground-truth isolation](#ground-truth-isolation) · [Definition of correctness](#definition-of-correctness) · [Memory dependence](#memory-dependent-turns) · [Optional model comparison](#optional-model-comparison) · [Hybrid decision architectures](#hybrid-decision-architectures) · [Provider caching](#provider-caching-limitations) · [Token accounting](#token-accounting-conventions) · [Failure policy](#failure-policy) · [Cost estimation and pricing](#cost-estimation-and-pricing) · [Reproducibility](#experimental-reproducibility) · [Comparability across versions](#comparability-across-versions) · [Limitations](#limitations-of-the-conclusions) · [Implementation notes](#implementation-notes)
 
 ## Research questions
 
@@ -9,12 +11,14 @@ The lab compares ways to manage the context of an AI agent over a multi-turn con
 1. **Interference and resource use.** When a conversation grows, does obsolete material (old requirements, old tool results) make decisions worse, and what does each strategy cost in tokens, requests, latency and money?
 2. **Retention.** When an early requirement must still be applied many turns later, does the agent still apply it?
 
-The two questions need different scenarios. A scenario that restates every requirement in every message can measure the first and cannot measure the second.
+The two questions need different scenarios, and the lab keeps them apart. A scenario that restates every requirement in every message can measure the first and cannot measure the second.
 
 Two optional extensions add questions of their own. They are **off by default and independent of each other**, and the default benchmark is still a single model with context strategies.
 
 3. **Model capability** (optional model comparison). How does the capability of the model change the effectiveness of a context strategy, and does a more capable model make up for inefficient context management?
 4. **Division of responsibility** (optional hybrid architectures). Does moving the deterministic business logic (search, filtering, optimisation, selection) out of the model change decision accuracy, reliability, latency and resource use, and does extracting requirements incrementally behave differently from rebuilding them from the whole conversation?
+
+A benchmark has exactly one active model by default. Model comparison and hybrid architectures only add cells to the same experiment: with both off, the design is a single model and context strategies.
 
 Nothing in the lab assumes a model, a strategy or an architecture wins. One fictional dataset and a few scripted conversations do not generalise. Treat results as observations of the tested models, configurations and domain. The default model is `gemini-3.5-flash-lite`.
 
@@ -78,7 +82,22 @@ The retention scenario states two requirements early ("I refuse to leave before 
 - Other routes are the same in every profile.
 - Search results are returned in the dataset order or in a seeded shuffle (below). In the dataset order the original flights, which contain most answers, come first, so the winner is always near the top. Flight IDs are stable and carry a visible shape (`F03-…` for the original flights). A model could in principle exploit either. The shuffle removes the position, not the ID shape.
 
+## Ground-truth isolation
+
+Expected flights, expected constraints, counterfactual classes, scores and scenario metadata exist only in the evaluation layer (`src/app/evaluation/`), the scenario fixtures (`src/app/scenarios/`) and the exported results. A model request contains the user prompts, the base system prompt, the tool declarations, tool results, and whatever a strategy adds (a summary, a state block, a restatement for the informed reference).
+
+- `agent/leakage.spec.ts` scans every model-facing text for flight IDs, expected answers, scenario entities and benchmark vocabulary: both system prompt variants, the tool declarations and their parameter schemas, the summarization and extraction instructions, the state schemas, the text that strategies add, the prompts, the reference prompts and the filler. It cannot prove the absence of every hint.
+- Structured state and the hybrid architectures never see the expected state. The evaluator compares the extracted state with the expected requirements afterwards, only to report mismatches, and never corrects the state.
+- The hybrid architectures decide whether a message asks for a flight themselves (`selectionRequested`). The scenario's `scored` flag, its labels and its expectations are never used for that, or for anything else the agent does.
+- Mock models and fixtures are used by tests only. No test calls a real model.
+- Exports **contain** the expected answers. Do not paste an export into an agent prompt.
+
 ## Definition of correctness
+
+The evaluation engine (`src/app/evaluation/`, plain TypeScript, no LLM judge) judges a turn by the flight ID of a **successful `selectFlight` call during that turn**. A selection made in an earlier turn never counts, so a stale selection cannot pass as a new decision. When several calls succeed in one turn, the last one counts. The set of optimal flights is computed from the dataset, and when several flights tie, all of them are correct.
+
+- **Hard constraints:** origin, destination, date, earliest and latest departure, latest arrival, maximum price, cabin, required layover airport, excluded airports, countries and airlines, minimum and maximum layover, maximum stops, direct only, checked baggage.
+- **Objectives:** cheapest, shortest, latest departure, longest layover. Mandatory constraints and objectives are separate.
 
 A scored decision is judged by the **last successful `selectFlight` call of that turn**, evaluated against the turn's expected constraints:
 
@@ -178,7 +197,7 @@ Model comparison is an opt-in design extension of Benchmark mode. Without it the
 
 **Model identity.** Every request records the model ID that was requested and the model version that the provider reported (`modelVersion`) when it reported one. A cell whose reported version differs from the requested ID is flagged in the results and in the exports.
 
-**Pricing.** Each model has its own prices. Each preset has a stable ID and an effective date range (UTC calendar dates, both ends inclusive). The prices that a benchmark uses are frozen when it starts, and a stored result never recalculates its costs. A schedule that is not the one that applies on the start date can be chosen for a reproducible comparison. The estimate is then labelled. The spend limit is a real-money guard and ignores such a choice: it uses the schedule that applies on the start date or the prices that were typed in, and the benchmark does not start when a model has neither. Thinking tokens are billed at the output price and reported apart from output tokens, and cached tokens are a subset of the prompt tokens, so neither is counted twice.
+**Pricing.** Each active model has its own prices, resolved independently (see [Cost estimation and pricing](#cost-estimation-and-pricing)). A model with a verified preset uses it automatically, a model without one needs prices entered by hand, and one model's prices are never applied to another. The prices are frozen when the benchmark starts. Thinking tokens are billed at the output price and reported apart from output tokens, and cached tokens are a subset of the prompt tokens, so neither is counted twice.
 
 **Comparisons and ranking.** Two perspectives are offered, and no single ranking mixes them: compare strategies and architectures _within_ a model, and compare models _for the same condition_. Only complete runs enter the comparison, all-run reliability stays separate, and controls stay apart from the production conditions. Token counts of different models come from different tokenizers, so they are not directly interchangeable, and a model that uses fewer tokens does not necessarily cost less.
 
@@ -188,28 +207,94 @@ Two optional architectures change **who decides**. They are not context strategi
 
 Per ordinary turn (scored or not):
 
-1. **One model request** interprets the requirement. The model returns the complete active travel requirements as schema-constrained JSON and a flag `selectionRequested`. The flag is the model's reading of the message: the scenario's scored flag, its labels and its expectations are never used.
+1. **One model request** interprets the requirement. The model returns the complete active travel requirements as schema-constrained JSON, plus two per-turn fields: `selectionRequested` (the model's reading of whether the message asks for a flight) and `currentSearchOnly` (the requirements that the message limits to the current search). The scenario's scored flag, its labels and its expectations are never used.
 2. **Strict validation.** A missing field, a wrong type, a malformed time or date or an unknown enum value makes the output unusable. That is a model failure (`invalid-structured-output`). It is not retried, not repaired and not corrected with ground truth, and the turn is rolled back like every other model failure. (Strategy E's parser is lenient and turns a malformed value into null. The hybrids do not guess.)
 3. **Deterministic decision** in TypeScript (`agent/hybrid/solver.ts`, `decision.ts`), identical in both architectures. If `selectionRequested` is false nothing is searched. Otherwise `searchFlights` runs through the local tool (respecting the active dataset profile and the result order), every constraint is applied, the eligible flights are ranked by the extracted objective, and the best flight is selected through the same `selectFlight` tool that the LLM agent uses. If nothing is eligible, nothing is selected, and no constraint is relaxed. The extracted requirements are never corrected. If the route is incomplete or the airport is unknown, nothing is searched and the answer says why.
 4. **A deterministic reply**, written by code, from the real outcome: selected (with the flight that was selected), no eligible flight, no selection requested, or an explanation of why no search was possible. It contains no summary of the active requirements (that would be a second memory channel), and no further model request is made. An invalid extraction produces no reply: the turn fails.
 
 **Ranking and ties.** Objectives: cheapest (lowest price), shortest (lowest total duration), latest departure, longest layover (the layover at the required airport when there is one). When the model extracted no objective the solver uses **cheapest** and the result is flagged `objectiveDefaulted`: this is a documented design decision in production code, not ground truth. Ties are broken by lower price, shorter duration and flight ID in ascending order, so the search order, including the seeded shuffle, never changes the answer.
 
-**Isolation.** The solver and the decision code import nothing from the evaluation layer or the scenarios, and they never see expected requirements, expected flights, counterfactual classes, scoring metadata or the `scored` flag. The evaluator has its own, separately written implementation of the same domain rules, so judging a decision never reuses the code that made it. A test reads the sources and enforces the import boundary. Tests also check the solver against hand-built flights and, with the extraction taken from the ground truth, against the evaluator on every scenario and every dataset profile. That comparison lives in the tests. Production code does not know it.
+#### Deterministic solver independence
+
+The solver and the decision code import nothing from the evaluation layer or the scenarios, and they never see expected requirements, expected flights, counterfactual classes, scoring metadata or the `scored` flag. The evaluator has its own, separately written implementation of the same domain rules, so judging a decision never reuses the code that made it. A test reads the sources and enforces the import boundary. Tests also check the solver against hand-built flights and, with the extraction taken from the ground truth, against the evaluator on every scenario and every dataset profile. That comparison lives in the tests. Production code does not know it.
 
 **What the model sees.**
 
 - _F. Full history + deterministic selection_: the earlier conversation rendered as text (`User:` and `Assistant:` lines: the user's messages and the previous deterministic replies) and the latest message. The requirements are rebuilt from the conversation each turn. The previous extraction output, any flight list and any evaluation metadata are never passed on. **Injected context** (controlled context length experiments) is rendered when it is user or assistant text. Injected **tool calls and tool output are not rendered**, because they hold flight lists, which the model must never receive. This differs from Strategy A, which sends the injected tool output.
-- _G. Incremental state + deterministic selection_: the previous extracted state and the latest message, laid out exactly as Strategy E lays them out, with Strategy E's extraction instruction followed by the common rules. No conversation, no previous reply, no hidden history. The carried state is the validated state without the per-turn flag. **Injected context is not seen at all**, because the architecture has no history channel. In the controlled context scenario, G therefore has no filler to be disturbed by.
-- Both extractions share the common rules (tolerance versus requirement, temporary requirements, the meaning of `selectionRequested`, and the **shared task defaults** that the base system prompt gives Steve: the route and the date). Version `1.0.0` of the extraction (recorded in the exports with the hashes of both instructions, the schema and the solver version) differs from Strategy E in three ways, all deliberate: one more schema field, the common rules, and strict validation. Strategy E is unchanged.
+- _G. Incremental state + deterministic selection_: the previous extracted state and the latest message, laid out exactly as Strategy E lays them out, with Strategy E's extraction instruction followed by the common rules. No conversation, no previous reply, no hidden history. The carried state is the validated state without the per-turn fields, plus the pending list of search-limited requirements (see above). **Injected context is not seen at all**, because the architecture has no history channel. In the controlled context scenario, G therefore has no filler to be disturbed by.
+- Both extractions share the common rules: the shared task defaults (the route and the date that the base system prompt gives Steve), tolerance versus requirement, requirement scope, and the meaning of `selectionRequested`. How they differ from Strategy E is listed [below](#how-the-hybrid-extraction-differs-from-strategy-e).
 
-**Measurement.** A hybrid turn has one model request, recorded like every other request with its `usageMetadata` (purpose `state-extraction`), so tokens, requests and costs of all turns are counted, split into full conversation, scored and unscored turns as before. The deterministic search, filtering, ranking and selection are **local operations**: they appear as `hybrid.localOperations` with their own timings, they are not model function calls (the tool-call column stays at zero and no function call is fabricated), and their time is never added to model latency. The turn inspector shows the exact extraction input, the raw output, the validated requirements, the previous state (G), the objective, whether a selection was requested, the number of candidates and eligible candidates, the selected flight, the explanation, the model latency, the local computation time and the end-to-end turn time.
+#### How the hybrid extraction differs from Strategy E
 
-**Extraction diagnostics** are computed by the evaluation layer after the decision, from the extracted requirements and the expected ones: requirements that are missing, obsolete requirements that were retained, wrong values, unexpected additional requirements, a wrong objective and a wrong selection intent. They are separate from decision accuracy and are never fed back to the agent or the solver. A correct selection does not prove a correct extraction (another requirement can be inactive for the decision), and an incorrect selection is not always an extraction error, so the app does not attribute decisions to extraction automatically.
+Strategy E is unchanged. The hybrid architectures reuse its schema and, for G, its instruction as they are, and add to them. The differences are deliberate, and they are recorded in every export (extraction version `1.1.0` and the hashes of both instructions and the schema).
 
-**Failure policy.** An invalid structured output is a model failure. A syntactically valid but semantically wrong interpretation is a measured result. A valid interpretation without an eligible flight is a distinct outcome and not a failure. Infrastructure failures are retried as before, and the usage of failed attempts is counted. A selection from an earlier turn is never reused as the selection of the current turn.
+| | Strategy E (Structured state) | Hybrid extraction (F and G) |
+| --- | --- | --- |
+| Schema | `TRAVEL_STATE_SCHEMA` | The same, plus two required per-turn fields: `selectionRequested` and `currentSearchOnly` |
+| Instruction | Update the previous state with the latest message | G: Strategy E's instruction, unchanged, followed by the common rules and one rule about search-limited requirements. F: its own instruction (rebuild the requirements from the whole conversation), the common rules and one rule about earlier searches |
+| Validation | Lenient. Wrong types become null. Only unusable JSON fails | Strict. A missing field, a wrong type, a malformed time or date, an unknown enum value or an unknown field name is `invalid-structured-output`: not repaired, not retried, the turn is rolled back |
+| Carried state | The extracted state | G: the extracted state without the per-turn fields, plus the list of search-limited requirements that no search has applied yet (below). F: nothing |
+| What happens next | The main agent answers with tools, in several requests | Code searches, filters, ranks and selects, and writes the reply. One model request per turn |
+| Previous assistant answer | Visible to the main agent unless the ablation setting is off | G: never. F: the earlier deterministic replies, as conversation text |
+| Requirement scope | Not represented. The model decides what it copies | `currentSearchOnly` names the limited fields. G enforces the expiry in code. F relies on the instruction |
+
+#### Requirement scope and expiry
+
+A requirement has one of three scopes, and the extraction rules say so in general terms, with no scenario wording:
+
+| Scope | Meaning | Ends |
+| --- | --- | --- |
+| Persistent | Stated without a limit. | When the user cancels, drops or replaces it. |
+| Limited to the current search | The user says it applies only to this search, request or time. | By itself, after the search it was stated for. |
+| Active until revoked | Called temporary, or "for now", without being tied to one search. | When the user lifts it. |
+
+A new value replaces the old one and has the scope the user gives it. When a limited requirement ends, the value that was active before it returns. A statement that something is acceptable is a tolerance, not a requirement, and it never cancels another requirement. Cancelling ends a requirement whatever its scope.
+
+Version 1.0.0 of the extraction said that a requirement the user calls temporary stays active until the user lifts it. That is wrong for a requirement limited to one search ("this search only"), which should expire without being revoked. Version 1.1.0 corrects the rules, and it changes how much can be enforced:
+
+- **The state cannot express scope.** `TravelState` holds only current values. A prompt that says "this ends after the search" cannot make a snapshot of values forget one, so a prompt alone guarantees nothing. Strategy E's state is exactly this snapshot, and Strategy E is deliberately unchanged: whether it drops a search-limited requirement depends on the model, and the lab does not enforce it.
+- **G enforces expiry in code.** The model reports `currentSearchOnly`, the fields that the latest message limits to the current search. The architecture keeps those fields as pending, together with the value each had before. After a turn in which the requirements were applied to a real search result (outcomes `selected`, `no-eligible-candidate`, `selection-rejected`), every pending field returns to its earlier value and the carried state no longer holds the limited value. If no search ran (incomplete route, unknown airport, search error, no selection requested, invalid output) nothing expires. If a later message replaces or cancels a pending field without limiting it again, the field stops being pending and the new value stands. The model decides which fields are limited. Code only carries out that decision, never infers it, and uses no scenario information. The pending list is part of the architecture's saved state, restored when a turn fails, and shown in the inspector (`currentSearchOnly`, `expiredFields`). It is derived from the model's own output and is not a channel for anything else.
+- **F relies on the instruction.** F rebuilds the requirements from the conversation each turn and carries nothing. Its instruction tells the model that a limited requirement is no longer active once an earlier answer shows that a search took place after it. Whether the model follows that is measured, not guaranteed.
+- **Granularity.** Expiry works per field. A list-valued field (for example excluded countries) returns to its earlier list as a whole.
+- **Evaluation is unchanged.** The extraction diagnostics compare the requirements that the decision used with the expected ones, so a limited requirement is expected while its search runs and must be gone afterwards.
+
+#### Selection intent
+
+For every turn the model returns `selectionRequested`: its own reading of whether the message asks for a flight, or changes a requirement so that the choice must be made again. The scenario's scored flag is never used for it. After the decision, the evaluation layer compares the model's answer with the scenario's expectation and reports it as a separate diagnostic (correct, a missed request, a spurious request). It is not a part of decision accuracy. A missed request on a scored turn produces no selection and therefore a missing selection. A spurious request on an unscored turn performs a real search and a real selection that nobody scores, and it changes the selection that stands for the following turns. A selection of an earlier turn is never reused as the selection of the current one.
+
+#### Decision outcomes
+
+Every hybrid turn has exactly one outcome, recorded in the inspector and in the exports (`hybrid.outcome`, with the facts in `hybrid.outcomeDetail`). Different situations never share a name:
+
+| Outcome | What happened | Search ran | Detail |
+| --- | --- | --- | --- |
+| `selected` | An eligible flight was found and the selection tool accepted it. | yes | the flight |
+| `no-eligible-candidate` | The search ran and returned flights, or none, and no flight satisfies every requirement. Nothing is relaxed. | yes | counts per violated constraint |
+| `incomplete-route` | Origin, destination or date was not extracted. Nothing is assumed. | no | the missing fields |
+| `unknown-airport` | The extracted origin or destination is not an airport of the database. | no | the field and the value |
+| `search-error` | The search tool returned an error. No requirement was applied to any flight. | attempted | the error |
+| `selection-rejected` | An eligible flight was chosen and the selection tool rejected it. This is not "no eligible flight". | yes | the flight and the error |
+| `not-requested` | The model reported that the message does not ask for a flight. | no | |
+| `invalid-output` | The extraction was unusable. A model failure, not a decision. The turn is rolled back. | no | the reason |
+
+These are diagnostics. The primary evaluation does not change: the evaluator reads the selection from the same `selectFlight` path as for the LLM agent, so decision accuracy, hard constraint satisfaction, failure accounting and the ground-truth evaluator are defined exactly as before. Outcome names are not a verdict.
+#### Measurement
+
+A hybrid turn has one model request, recorded like every other request with its `usageMetadata` (purpose `state-extraction`), so tokens, requests and costs of all turns are counted, split into full conversation, scored and unscored turns as before. The deterministic search, filtering, ranking and selection are **local operations**: they appear as `hybrid.localOperations` with their own timings, they are not model function calls (the tool-call column stays at zero and no function call is fabricated), and their time is never added to model latency. The turn inspector shows the exact extraction input, the raw output, the validated requirements, the previous state (G), the objective, whether a selection was requested, the number of candidates and eligible candidates, the selected flight, the explanation, the model latency, the local computation time and the end-to-end turn time.
+
+#### Extraction diagnostics
+
+The extraction diagnostics are computed by the evaluation layer after the decision, from the extracted requirements and the expected ones: requirements that are missing, obsolete requirements that were retained, wrong values, unexpected additional requirements, a wrong objective and a wrong selection intent. They are separate from decision accuracy and are never fed back to the agent or the solver. A correct selection does not prove a correct extraction (another requirement can be inactive for the decision), and an incorrect selection is not always an extraction error, so the app does not attribute decisions to extraction automatically.
+
+#### Failure policy of hybrid turns
+
+An invalid structured output is a model failure. A syntactically valid but semantically wrong interpretation is a measured result. A valid interpretation without an eligible flight is a distinct outcome and not a failure. Infrastructure failures are retried as before, and the usage of failed attempts is counted. A selection from an earlier turn is never reused as the selection of the current turn.
+
+#### What this comparison can and cannot show
 
 **What this changes.** Hybrid architectures encode domain knowledge in production code, and they change the division of responsibility between the model and the software. They use different prompts, a different tool exposure (the model has no tools) and a different response generation. A deterministic solver cannot recover a requirement that the model failed to extract: it can only act on what it receives.
+
+Comparing a hybrid architecture with a tool-using agent therefore changes several things at once: who searches, filters and selects, the prompts and what the model is asked to produce, the tool exposure (the hybrids give the model no tools), the way the answer is written (by code, not by the model), the number of model requests per turn (one, against several), and, for the incremental architecture, the expiry of search-limited requirements. The difference between the two cannot be attributed to deterministic selection alone, and the lab does not claim it. The closest pairs (A against F, E against G) feed the model the same kind of information, and they still differ in all of the above.
 
 ## Provider caching limitations
 
@@ -279,25 +364,73 @@ Every planned scored decision is exactly one of correct, incorrect, or unavailab
 
 A run is **complete** if it finished and every planned decision was judged. Only complete runs are ranked. Incomplete runs stay in the reliability table, in every export and in the totals of consumed resources, and are labelled. A run that fails after two correct decisions of thirteen shows 2/2 (100%), completion 2/13 (15.4%), end-to-end 2/13 (15.4%) and the status "Incomplete".
 
-## Cost estimation assumptions
+## Cost estimation and pricing
 
-- Prices are list prices per million tokens, entered by hand or taken from a preset that records its model, tier, prices, effective dates, source, verification date and a stable ID (`gemini-3.5-flash-lite`: input $0.30, cached input $0.03, output including thinking $2.50, Standard tier, paid, text input, read 2026-12-29 at <https://ai.google.dev/gemini-api/docs/pricing>). `gemini-3.8-flash` has two schedules: $0.75 / $0.075 / $3.75 through 2026-12-31 and $1.50 / $0.15 / $7.50 from 2027-01-01 (input / cached input / output including thinking, <https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash>, read 2026-12-29). Prices change. Each model is priced with its own prices. The prices are frozen when the benchmark starts and stored in the result.
-- A cost is an estimate, never a bill. Cache storage fees are not modelled.
+A cost is an **estimate from list prices**, never a bill. Cache storage fees are not modelled, and free-tier use still has an underlying inference cost, so the estimate always uses paid list prices.
+
+**Prices and presets.** Prices are USD per million tokens: uncached input, cached input, output (which includes thinking tokens, because Gemini bills them at the output price), and optionally a separate thinking price. A preset records its model, tier, prices, effective dates (UTC calendar dates, both ends inclusive), source URL, verification date and a stable ID. Presets exist only where the official page was checked (Standard tier, paid, text input, read 2026-12-29):
+
+| Model | Schedule | Uncached input | Cached input | Output (incl. thinking) | Source |
+| --- | --- | --- | --- | --- | --- |
+| `gemini-3.5-flash-lite` | current | 0.30 | 0.03 | 2.50 | <https://ai.google.dev/gemini-api/docs/pricing> |
+| `gemini-3.1-flash-lite` | current | 0.25 | 0.025 | 1.50 | <https://ai.google.dev/gemini-api/docs/pricing> |
+| `gemini-3.8-flash` | through 2026-12-31 | 0.75 | 0.075 | 3.75 | <https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash> |
+| `gemini-3.8-flash` | from 2027-01-01 | 1.50 | 0.15 | 7.50 | <https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash> |
+
+The Gemini 3.8 Flash page does not name a time zone, so the app compares UTC calendar dates. `gemini-3.6-flash` is offered as a model but has no verified preset. Prices change: check the source before quoting a cost.
+
+**Automatic pricing.** Every active model starts on automatic pricing: its estimate uses the preset that applies on the start date, with no click needed, in a single-model benchmark and in a comparison alike. The setup states the source and the effective dates. The choice belongs to the model: switching the header model restores that model's own choice, and models that are not active get nothing. A model without an applicable verified preset has no estimate until prices are entered by hand. The monetary spend limit is never enabled automatically. The user can instead select one preset schedule explicitly (a historical or a future one, for a reproducible comparison), enter prices by hand, or turn the estimate off. An explicit choice is kept, and nothing restores prices that the user turned off or cleared. The prices are re-resolved when the benchmark starts, so a setup that stayed open across a schedule change (for example 2027-01-01) uses the schedule that applies then. An explicitly selected schedule is not changed, and the estimate is labelled when it differs from the schedule of the start date.
+
+**Manual prices.** A manual price category is either missing or a number. An empty input is **missing, never zero**. A typed 0 is an explicit zero price. The three required categories (uncached input, cached input, output) must all have a value before manual prices count as complete. Incomplete manual prices produce **no cost estimate** (shown as unknown, never as a figure computed with zeros), and the setup names the model and the missing categories. The optional thinking price keeps its meaning: empty means thinking tokens are billed at the output price. Editing a preset by hand starts from a copy of its prices, so the other categories keep real values.
+
+**Frozen at the start.** The prices a benchmark uses are stored in its result (`pricingPlan`) when it starts. A completed result never recalculates its costs, and changing the setup afterwards cannot change it. An estimate that uses a schedule other than the one that applies on the start date is labelled.
+
+**Estimating a request.**
+
 - A missing token category never discards the known ones. A request without a prompt count is unpriced and counted. A missing output count is derived from `totalTokenCount` when that is consistent, otherwise not priced. Thinking is derived from the remainder of the total or not priced. Never invented.
-- A cost is shown with "≥" when a category was unavailable (a lower bound) and "~" when part of it rests on an assumption (a prompt priced as uncached, a count derived from the total).
-- A spend limit stops the benchmark before the next request. One request that is already in flight can exceed it. If the spend can no longer be estimated (a response without usage, or a request that timed out) the benchmark stops instead of continuing blindly. A spend limit without prices refuses to start. A spend limit uses the schedule that applies on the start date (or the prices typed in by hand), never a historical or future schedule chosen for a comparison, and it refuses to start when a model has no such prices.
+- A cost is shown with "≥" when a category was unavailable (a lower bound) and "~" when part of it rests on an assumption (a prompt priced as uncached, a count derived from the total). Never read a cost with either mark as a total.
 
+**Spend limit.** The limit stops the benchmark before the next request. One request that is already in flight can exceed it. If the spend can no longer be estimated (a response without usage, or a request that timed out), the benchmark stops instead of continuing blindly. It is a real-money guard and is stricter than the estimate:
+
+- A model with a verified preset that applies on the start date is limited with **that** preset, whatever the estimate uses: a historical or future comparison schedule, edited prices and incomplete prices do not change the limit.
+- A model without one is limited with prices the user entered, which must be complete, and the result labels them as **user-provided**.
+- When a spend limit is set, the benchmark does not start if an active model has no prices for the limit: an unverified model with missing or incomplete prices, or any model whose estimate the user turned off (turning it off removes the prices of the limit as well). The message names the model and the missing categories. Every active model is checked on its own.
 ## Experimental reproducibility
 
 An export records: application version, export schema version, scenario and dataset versions, the dataset fingerprint, whether model comparison was enabled, the active models, the requested model ID and the returned model version of each request, the architecture and the experimental cell of each run, the hashes of the hybrid extraction prompts and schema and the solver version, configured generation settings (a missing setting is a provider default, not a recorded value), strategy settings, system prompt variant, version and hash, tool declaration version and hash, hashes of the summarization and extraction instructions and of the state schema, the search ordering policy and the seed of every repetition, the order policy and its seed, the planned and actual order of runs with timestamps, retry counts, errors, completion status, the pricing configuration, the cache interpretation policy, and whether snapshots are included.
 
 - Search results are shuffled with a seed derived from the base seed and the repetition. All conditions of a repetition share one permutation, different repetitions get different ones, and the dataset order can be selected to reproduce earlier behaviour.
-- Order can be fixed, seeded random, or counterbalanced (a Williams balanced Latin square). Counterbalancing balances position and first-order carry-over only when the number of repetitions is a multiple of the number of rotations. The result says when it is not.
+- Order can be fixed, seeded random, or counterbalanced (a Williams balanced Latin square, see below). Counterbalancing balances position and first-order carry-over only when the number of repetitions is a multiple of the number of rotations. The result says when it is not.
 - The model is not made deterministic. Temperature, seed and thinking use provider defaults unless set. Repetitions are the way to see variation.
 - The dataset uses trigonometric functions for flight times. ECMAScript lets engines differ in the last digit. The fingerprint is in every export and a test pins it. It has been checked on one engine (V8).
 - Hashes are 53-bit fingerprints for comparing files. They are not security primitives.
 - **Source revision.** Exports carry the application version, the **git commit SHA**, whether the working tree had uncommitted changes (`workingTreeDirty`), whether the clone was shallow, and the installed **Google Gen AI SDK version**. They are captured at build time by `scripts/build-info.mjs` (an npm `pre` script of `start`, `build`, `test` and `watch`), written to `src/app/shared/build-info.generated.ts`, which is ignored by git, so building never leaves a tracked change. The script is plain Node, uses only local `git` commands (no network), and works on Windows, Linux and macOS. When something cannot be obtained (git is not installed, the project was downloaded as a ZIP, the project sits inside a different repository, the repository has no commit, `node_modules` is missing) the value is the explicit string `unavailable`, and the build still succeeds. If the generated file is missing altogether (for instance `ng build` was run directly), `tsconfig.json` `paths` falls back to a file in which every value is `unavailable`. A static deployment carries whatever was captured when it was built. No absolute path, remote, author, e-mail address or environment value is ever recorded. A result with `workingTreeDirty: true` was produced by code that is not in the recorded commit: for a published result, commit first.
 
+### Counterbalancing
+
+Runs are sequential, and provider caching is shared, so the position of a run can influence its cached share, cost and latency. The default **counterbalanced** order uses a Williams balanced Latin square: each experimental cell takes each position equally often and follows each other cell equally often. The square works over the **active experimental cells**, that is, active models x selected conditions (the two Structured State configurations, the controls and the hybrid architectures count as conditions). With *n* cells it has *n* rows when *n* is even and *2n* when *n* is odd, and one complete balanced block needs a number of repetitions that is a multiple of that number of rotations. The number therefore depends on what is selected: five strategies and two controls with one model give 7 conditions and need 14 repetitions per block, a pair of conditions with one model needs 2, and two models with three conditions (six cells) need 6. The run panel shows the rotations of the current selection and says when the planned repetitions do not complete a block. An incomplete block is allowed for a pilot and is labelled. A fixed or seeded random order is an alternative, and it is not balanced.
+
+## Comparability across versions
+
+Do not compare numbers produced before and after a change in the table without saying so. Every export records the versions and hashes that identify the code that made it (the application version, the export schema version, the scenario and dataset versions, the dataset fingerprint, the system prompt version and hash, the tool declaration version and hash, the instruction and schema hashes, the hybrid extraction, solver, decision and response versions). A change that affects what is sent to a model, what is scored or how it is counted bumps the matching version, and is described here.
+
+| Change | Version | Effect on comparisons |
+| --- | --- | --- |
+| Base system prompt: no requirement list, a fresh `selectFlight` call on every request for a flight | 2.0.0 | Changes how often Steve restates requirements and selects. Affects accuracy and the missing-selection rate. |
+| Tool declarations: no example flight ID | 2.0.0 | Removes a prior toward one flight. |
+| Dataset: extras of the main route regenerated, one handcrafted flight moved | 3.0.0 | The small profile and the other routes are identical. The medium and large extras kept their IDs and changed their contents. |
+| Search order | benchmark default is a seeded shuffle | The original flights are no longer always first. "Dataset order" reproduces the earlier behaviour. |
+| Structured state extraction prompt | no scenario entities or mappings | Earlier results of that strategy used a prompt with scenario hints. |
+| Tool pruning | keeps assistant text next to a function call | Earlier pruning results used less context. |
+| Controlled context filler | 2.0.0 | Neutral text. The earlier filler told the model it would not select. |
+| Failure policy, cache metrics, accuracy | export schema 2 | Only complete runs are ranked, a model failure ends the run and counts as incorrect, "cached %" is cached over all known input. |
+| Accounting, hard constraint satisfaction, memory classification, ablation | export schema 3 | Additive. With default settings the context of every strategy is byte-identical to schema 2 (pinned by a hash test). |
+| Experimental cell, model comparison, hybrid architectures, per-model pricing | export schema 4 | `cellId` replaces `configId` as the grouping key. |
+| Hybrid extraction: requirement scope (`currentSearchOnly`, search-limited expiry in G, corrected rules) | extraction 1.1.0 | The schema and both instructions changed, so **hybrid results from extraction 1.0.0 are not comparable**, above all on scenarios with a requirement limited to one search. Strategies and controls are unaffected. |
+| Hybrid decision outcomes and replies | decision 1.1.0, response format 1.1.0, export schema 5 | The outcome `no-eligible` is split into five outcomes (see above). Only a rejected selection has a new reply text, which F reads on later turns. No metric changed. |
+| Automatic pricing, validation of manual prices, spend limit by the applicable preset | export schema 5 | Estimates of a model with a verified preset no longer depend on a click. A model whose manual prices were incomplete no longer gets zeros in the other categories. A spend limit of a model with a verified preset never uses edited prices. Earlier stored results are not recalculated. |
+
+Defaults that also matter when you compare: counterbalanced order, 300 requests, 2,000,000 tokens and a 120 second timeout, with the spend limit off. Unchanged since the first release: the conference scenario (1.0.0), the original 16 flights, the evaluator's rules and the pricing presets.
 ## Limitations of the conclusions
 
 - Only the tested models, configurations and domain. One dataset, three scenarios. No claim about other models, other providers or other domains, and a comparison of two models describes those two models under the tested settings.
@@ -318,3 +451,66 @@ An export records: application version, export schema version, scenario and data
 - Lower token consumption does not guarantee lower cost: the price per token differs between models and between token categories, and between price schedules.
 - A hybrid architecture is a different system, not a context strategy with less context. Its result mixes the model's interpretation with the quality of a hand-written solver. The solver cannot recover what the model failed to extract, its default objective and tie-breaks are design decisions, and a comparison with the strategies compares architectures.
 - Model comparison uses shared generation settings. That is fair in the sense of identical requests and is not necessarily the best setting of each model.
+- The first failed turn ends a run, so the late turns of an unreliable condition are not measured.
+- The model ID is a floating alias: the provider can change the model behind it. The returned model version is recorded when the provider reports one.
+- The thought-signature placeholder that the app uses for injected function calls (controlled context scenario) is documented by Google for client-executed calls, and it was not exercised against the real API in this project.
+- Search-limited requirements expire per field and only when the model reports them, and only the incremental hybrid architecture enforces the expiry. Strategy E and the full-history architecture depend on the model's own reading.
+- The extraction diagnostics, the selection and claim diagnostics and the outcome names are tools for reading transcripts. They are heuristics or labels, and none of them is a metric of decision quality.
+
+## Implementation notes
+
+How the code is organised, for readers who want to connect the measurements to the source.
+
+```
+src/app/
+  agent/         Plain TypeScript, no Angular. The agent, tools, flight data, context strategies.
+    strategies/  One file per context strategy, plus a registry.
+    flights/     Airports, the flight model, dataset (generator, handcrafted, validator, guard) and tools.
+    hybrid/      The optional hybrid architectures: extraction schema and prompts, the deterministic solver, the shared decision, the agent shell.
+  evaluation/    Plain TypeScript. Constraints, objectives, scoring, selection and claim diagnostics.
+  scenarios/     Benchmark scenarios as editable fixtures.
+  benchmark/     Plain TypeScript. Runner, ordering, metrics, pricing, aggregation, export, a mock model.
+  state/         Angular signals that mirror the agent and the benchmark.
+  header/ chat/ inspector/ benchmark-ui/ api-key-dialog/ shared/    UI components
+```
+
+The core (agent, strategies, evaluation, scenarios, benchmark) does not import Angular. The UI presents and orchestrates. The application is a static site with no backend.
+
+**The agent turn.** On every user message the agent (`agent/agent.ts`) appends the message to `ConversationHistory`, which strategies never modify, and lets the strategy prepare the turn (summarization and structured state spend their overhead requests here, once per turn). It builds the effective context with the strategy and a report of what was kept, dropped, summarized or stripped, then calls `generateContent` through `GeminiClient`, a thin wrapper around `@google/genai` that passes a timeout and an abort signal and sends only the settings that were configured. If the model asks for tools, the agent runs them, appends the results and repeats until the model answers in text. Every request is recorded: IDs, purpose, strategy, model, latency, usage, the raw `usageMetadata`, the failure kind and frozen, sanitized snapshots. A request that was refused before it was sent is not recorded. The model's content is appended to the history exactly as returned, so provider-required parts such as thought signatures are preserved. If a request fails or the loop limit is reached, the whole turn is undone (history, selection and strategy state). If the session is reset while a request is in flight, the late response is discarded. Snapshots are stored once per distinct message and shared, so a long conversation is stored in linear space. Private model reasoning is not requested. Only thinking token counts are shown.
+
+**Tools.** Steve has three local tools (`agent/flights/flight-tools.ts`, declaration version 2.0.0): `searchFlights(origin, destination, date)` lists every itinerary of a route in the selected dataset profile, `getFlightDetails(flightId)` returns segments and baggage, and `selectFlight(flightId)` records the current recommendation (calling it again replaces it). The declarations contain no example flight ID. Tools never throw: bad input comes back as `{ "error": ... }`. `selectFlight` accepts any valid ID, also one that was never returned by a search, and the selection diagnostics report that. `maxRequestsPerTurn` (default 8) stops runaway loops and counts main requests, not strategy overhead.
+
+**The base system prompt** (version 2.0.0) is the same for every strategy and control. It asks for a fresh `selectFlight` call whenever the speaker asks for a flight, even if the best flight is unchanged. It does not ask Steve to list the active requirements in every answer: that would make every answer a summary, which is itself a memory technique. The old behaviour is the experimental "requirement list" variant, off by default. Exports record the variant, the version and a hash of the exact text. The prompt states the default route (Gdańsk to Barcelona) and date (2027-06-12), so a memoryless agent knows them, and every scenario states them in its first turn as well.
+
+**The flight database** is fictional and generated deterministically (dataset 3.0.0, seed 20270612). All airlines, flight numbers, times and prices are made up. A flight ID is the template ID plus the date (`F03-2027-06-12`). All times are local, all airports share one time zone and no flight crosses midnight. It has 766 itineraries across 15 destinations from Gdańsk (BCN, AMS, CDG, FCO, BER, VIE, BRU, PRG, MXP, MAD, ZRH, CPH, ARN, OSL, GRZ) and the return routes. The original 16 Gdańsk to Barcelona flights keep their IDs (`F01` to `F16`). The rest comes from a seeded generator plus a few handcrafted itineraries for the benchmark story. A validator rejects impossible schedules, negative layovers, duplicate IDs and nonsensical routes, and a test pins a fingerprint of the whole dataset. For the main route, the **dataset profile** sets how many itineraries `searchFlights` returns: small (the original 16), medium (50) or large (150). The profiles are nested and fixed for a conversation or benchmark, and other routes are identical in every profile.
+
+| ID | Route | Airlines | Departs → arrives | Total | Layover | Cabin | Price | Checked bag |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| F01 | GDN → BCN | Baltic Wing | 06:05 → 09:30 | 3h 25m | none | economy | 189 EUR | not included |
+| F02 | GDN → BCN | Baltic Wing | 14:20 → 17:45 | 3h 25m | none | economy | 259 EUR | 1 x 23 kg |
+| F03 | GDN → CDG → BCN | SkyNorth | 09:40 → 18:20 | 8h 40m | CDG 4h 35m | economy | 247 EUR | 1 x 23 kg |
+| F04 | GDN → CDG → BCN | SkyNorth | 13:10 → 18:30 | 5h 20m | CDG 1h 15m | economy | 298 EUR | 1 x 23 kg |
+| F05 | GDN → CDG → BCN | SkyNorth | 05:50 → 11:55 | 6h 05m | CDG 2h 00m | economy | 221 EUR | 1 x 23 kg |
+| F06 | GDN → CRL → BCN | EuroHop | 06:30 → 22:35 | 16h 05m | CRL 12h 05m | economy | 96 EUR | not included |
+| F07 | GDN → CRL → BCN | EuroHop | 10:20 → 22:35 | 12h 15m | CRL 8h 20m | economy | 118 EUR | not included |
+| F08 | GDN → VIE → BCN | Danube Air | 08:50 → 15:55 | 7h 05m | VIE 3h 10m | economy | 265 EUR | 1 x 23 kg |
+| F09 | GDN → VIE → BCN | Danube Air | 11:30 → 20:25 | 8h 55m | VIE 5h 00m | economy | 240 EUR | 1 x 23 kg |
+| F10 | GDN → FRA → BCN | SkyNorth | 10:15 → 16:50 | 6h 35m | FRA 2h 30m | economy | 279 EUR | 1 x 23 kg |
+| F11 | GDN → AMS → BCN | Baltic Wing + Pyrenees Air | 12:05 → 19:35 | 7h 30m | AMS 3h 25m | economy | 312 EUR | 1 x 23 kg |
+| F12 | GDN → CDG → BCN | SkyNorth | 09:40 → 18:20 | 8h 40m | CDG 4h 35m | business | 690 EUR | 2 x 32 kg |
+| F13 | GDN → CDG → BCN | SkyNorth | 12:30 → 21:35 | 9h 05m | CDG 5h 00m | business | 740 EUR | 2 x 32 kg |
+| F14 | GDN → VIE → BCN | Danube Air | 08:50 → 15:55 | 7h 05m | VIE 3h 10m | business | 720 EUR | 2 x 32 kg |
+| F15 | GDN → FRA → BCN | SkyNorth | 10:15 → 16:50 | 6h 35m | FRA 2h 30m | business | 810 EUR | 2 x 32 kg |
+| F16 | GDN → BCN | Baltic Wing | 14:20 → 17:45 | 3h 25m | none | business | 610 EUR | 2 x 32 kg |
+
+Economy carry-on is 1 x 8 kg and business is 2 x 8 kg.
+
+**Search result order.** In the dataset order the original flights come first, so the winner of a Gdańsk to Barcelona decision is always near the top. Benchmarks therefore shuffle the results by default with a seeded permutation derived from the base seed, the repetition and the query. All conditions of a repetition share one permutation and different repetitions get different ones. Results are never sorted by eligibility or price. The dataset order stays available. Positional bias is reduced, not removed: flight IDs keep a stable shape.
+
+**Extra itineraries.** A generated extra is accepted only if the answer to every protected GDN to BCN decision stays the same, and tests verify it for all profiles and all scenarios. Increasing the dataset size therefore changes the cost of finding the answer, not the answer. The protected decisions are a frozen copy (`dataset/guard-fixtures.ts`). A test fails when a scenario drifts away from the copy, which means: bump `DATASET_VERSION` and regenerate, or revert the scenario change.
+
+**Exports.** Three levels, so a small question never needs the large file: the *summary* (`benchmark-summary.json`, `benchmark-strategies.csv`), the *detailed* export (`benchmark-detailed.json`, `benchmark-runs.csv`, `benchmark-turns.csv`) and the *diagnostic* export (`benchmark-diagnostic.ndjson`, optionally with the messages: one JSON object per line, each message stored once per run, written in pieces and never as one string). Every export records the items listed under [Experimental reproducibility](#experimental-reproducibility). CSV cells that start with `=`, `+`, `-`, `@`, a tab or a return are prefixed with an apostrophe, so a spreadsheet does not run them. Absent values are empty cells, never zeros. Exports never contain API keys, authorization headers or credentials, and files are created in the browser and downloaded: nothing is uploaded.
+
+**Export schema versions.** The schema version is in every file. Schema 5 changes the hybrid turn diagnostics only, plus the pricing plan: the hybrid outcome `no-eligible` is split into the outcomes listed above (`selected`, `not-requested` and `invalid-output` keep their meaning), turn details gain `outcomeDetail`, `currentSearchOnly` and `expiredFields`, the turns CSV gains `hybrid_outcome_detail`, `hybrid_current_search_only` and `hybrid_expired_fields`, the config gains `incompletePricing`, and the spend price of a model with a verified preset is always that preset. Schema 4 introduced the experimental cell: `config` has `compareModels`, `comparisonModels` and `pricingByModel`, the result has `modelComparison` and `pricingPlan` (frozen per-model prices), every run, execution-order entry and summary row has `model`, `architecture` and `cellId` (`model::architecture::configId`), and summaries and the strategies CSV have one row per cell, so **group by `cellId`**. Turns carry `hybrid` and `extractionDiagnostics` (null for strategies and controls). Schema 3 added `configId` and `strategySettings` (group by `configId`: two Structured State configurations share a `strategyId`), the scored and unscored resource accounting, hard constraint satisfaction, the memory analysis and `provenance.build`. A reader of an older schema can ignore added fields. Renamed or redefined fields are listed in the `methodology.compatibility` text of each file.
+
+**Build information.** `npm start`, `npm run build`, `npm test` and `npm run watch` first run `scripts/build-info.mjs`, which records the git commit, whether the working tree has uncommitted changes, the application version and the installed SDK version in an ignored generated file (see [Experimental reproducibility](#experimental-reproducibility)).

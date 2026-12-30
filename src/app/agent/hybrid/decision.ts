@@ -4,7 +4,7 @@ import type { FlightTools } from '../flights/flight-tools';
 import type { ToolExecution } from '../types';
 import { composeResponse } from './response';
 import { solve, type SolverResult } from './solver';
-import type { HybridOutcome, HybridRequirements, LocalOperation } from './types';
+import type { HybridOutcome, HybridRequirements, LocalOperation, OutcomeDetail } from './types';
 
 /**
  * The deterministic half of a hybrid turn. Both architectures call this one function with the
@@ -14,7 +14,7 @@ import type { HybridOutcome, HybridRequirements, LocalOperation } from './types'
  * engine judges a hybrid decision from the same kind of action. Those calls are recorded as local
  * operations. They are not model function calls and no model request is made for them.
  */
-export const DECISION_VERSION = '1.0.0';
+export const DECISION_VERSION = '1.1.0';
 
 export interface Decision {
   readonly outcome: Exclude<HybridOutcome, 'invalid-output'>;
@@ -25,6 +25,8 @@ export interface Decision {
   readonly objective: string | null;
   readonly objectiveDefaulted: boolean;
   readonly explanation: string;
+  /** The facts behind an outcome that has any. Null for selected, no-eligible-candidate and not-requested. */
+  readonly detail: OutcomeDetail | null;
   readonly operations: LocalOperation[];
   /** The local tool calls, with compact results. Evaluation reads selections from here. */
   readonly executions: ToolExecution[];
@@ -59,6 +61,7 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
     eligibleCandidates: null,
     objective: null,
     objectiveDefaulted: false,
+    detail: null,
     operations,
     executions,
     localComputationMs: performance.now() - started,
@@ -86,7 +89,8 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
       ...(destination === null ? ['destination'] : []),
       ...(date === null ? ['date'] : []),
     ];
-    return finish('no-eligible', compose({ kind: 'incomplete-route', missing }), {
+    return finish('incomplete-route', compose({ kind: 'incomplete-route', missing }), {
+      detail: { kind: 'incomplete-route', missing },
       explanation: `The extracted requirements lack ${missing.join(', ')}, so no search was possible. Nothing was assumed.`,
     });
   }
@@ -95,7 +99,8 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
     ['destination', destination],
   ] as const) {
     if (!findAirport(value)) {
-      return finish('no-eligible', compose({ kind: 'unknown-airport', label, value }), {
+      return finish('unknown-airport', compose({ kind: 'unknown-airport', label, value }), {
+        detail: { kind: 'unknown-airport', field: label, value },
         explanation: `The extracted ${label} "${value}" is not an airport in the flight database, so no search was possible.`,
       });
     }
@@ -120,8 +125,9 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
     },
   });
   if (typeof search['error'] === 'string') {
-    return finish('no-eligible', compose({ kind: 'search-error', error: search['error'] }), {
+    return finish('search-error', compose({ kind: 'search-error', error: search['error'] }), {
       candidatesRetrieved: 0,
+      detail: { kind: 'search-error', error: search['error'] },
       explanation: `The flight search failed: ${search['error']}`,
     });
   }
@@ -145,7 +151,7 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
     explanation: solved.explanation,
   };
   if (!solved.selected) {
-    return finish('no-eligible', compose({ kind: 'no-eligible' }), base);
+    return finish('no-eligible-candidate', compose({ kind: 'no-eligible' }), base);
   }
 
   const selectArgs = { flightId: solved.selected.id };
@@ -157,11 +163,11 @@ export function decide(requirements: HybridRequirements, tools: FlightTools): De
   );
   executions.push({ name: 'selectFlight', args: selectArgs, result: selection });
   if (selection['selected'] !== true) {
-    return finish(
-      'no-eligible',
-      compose({ kind: 'search-error', error: String(selection['error'] ?? 'selection rejected') }),
-      base,
-    );
+    const error = String(selection['error'] ?? 'selection rejected');
+    return finish('selection-rejected', compose({ kind: 'selection-rejected', error }), {
+      ...base,
+      detail: { kind: 'selection-rejected', flightId: solved.selected.id, error },
+    });
   }
   return finish('selected', compose({ kind: 'selected', flight: solved.selected }), {
     ...base,

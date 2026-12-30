@@ -11,7 +11,7 @@ import { PROTECTED_DECISIONS } from './guard-fixtures';
  * it to the original flights leaves the set of optimal flights unchanged.
  * This reads constraints only. It never sees what any agent answered.
  *
- * DESIGN DECISION, documented in METHODOLOGY.md: the extras are conditioned on the answers. They are
+ * DESIGN DECISION, documented in docs/METHODOLOGY.md: the extras are conditioned on the answers. They are
  * distractors that were chosen so that the correct answers do not change between profiles. That keeps
  * the profile a controlled variable. It also means the extras are not a natural sample of flights:
  * every extra that is cheaper than the winner of a turn breaks one of that turn's requirements.

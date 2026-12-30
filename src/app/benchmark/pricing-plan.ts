@@ -14,9 +14,11 @@ import {
  *    each model. A historical or future price schedule is allowed there, so that two benchmarks can be
  *    compared under the same schedule. An estimate that uses a schedule other than the one that applies
  *    on the start date is labelled.
- *  - The SPEND LIMIT is a real-money guard. It never uses a historical or future comparison schedule:
- *    for a preset it uses the schedule that applies on the start date, and it falls back to nothing
- *    (the benchmark refuses to start) when none is known. Manually entered prices are used as entered.
+ *  - The SPEND LIMIT is a real-money guard. It never uses a historical or future comparison schedule,
+ *    and it never uses edited comparison prices when an official schedule applies: a model with a
+ *    verified preset that applies on the start date is limited with THAT schedule, whatever the
+ *    estimate uses. Only a model without an applicable verified preset is limited with prices the
+ *    experimenter entered (user-provided, and complete). Otherwise the benchmark refuses to start.
  *
  * Nothing is recalculated later: a stored result keeps the prices it was computed with.
  */
@@ -33,6 +35,7 @@ export interface ModelPricingPlan {
   readonly differsFromApplicable: boolean;
   /** The prices the SPEND LIMIT uses for this model, or null when the limit cannot be enforced for it. */
   readonly spend: PricingConfig | null;
+  /** applicable-preset: the official schedule of the start date. manual: complete prices the experimenter entered (user-provided). */
   readonly spendSource: 'applicable-preset' | 'manual' | 'none';
   /** Plain-language notes (a preset of another model was dropped, no applicable price, and so on). */
   readonly notes: readonly string[];
@@ -52,6 +55,8 @@ export interface PricingSelection {
   readonly pricing: PricingConfig | null;
   /** Prices chosen for the additional models of a comparison, by model ID. */
   readonly pricingByModel?: Readonly<Record<string, PricingConfig | null>>;
+  /** Models whose manual prices are incomplete, with the missing categories. They have no estimate. */
+  readonly incomplete?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** The prices the experimenter chose for one model, or null. */
@@ -61,7 +66,12 @@ export function selectedPricing(selection: PricingSelection, model: string): Pri
     : (selection.pricingByModel?.[model] ?? null);
 }
 
-function planFor(model: string, chosen: PricingConfig | null, at: Date): ModelPricingPlan {
+function planFor(
+  model: string,
+  chosen: PricingConfig | null,
+  at: Date,
+  missing: readonly string[] = [],
+): ModelPricingPlan {
   const notes: string[] = [];
   const applicable: PricingPreset | undefined = applicablePreset(model, at);
   let estimate = chosen;
@@ -85,20 +95,33 @@ function planFor(model: string, chosen: PricingConfig | null, at: Date): ModelPr
   if (estimateSource === 'preset' && applicable === undefined) {
     notes.push(`No price schedule for ${model} is known to apply on ${utcDate(at)}.`);
   }
+  if (estimate === null && missing.length > 0) {
+    notes.push(
+      `The manual prices for ${model} are incomplete (missing: ${missing.join(', ')}). No cost estimate is made for it.`,
+    );
+  }
   let spend: PricingConfig | null = null;
   let spendSource: ModelPricingPlan['spendSource'] = 'none';
-  if (estimateSource === 'manual') {
-    spend = estimate;
-    spendSource = 'manual';
-  } else if (estimateSource === 'preset') {
-    if (applicable) {
-      spend = applicable.config;
-      spendSource = 'applicable-preset';
-    } else {
+  const edited = estimateSource === 'manual' || missing.length > 0;
+  if (applicable && (estimateSource === 'preset' || edited)) {
+    // Verified, currently applicable official prices decide the limit, whatever the estimate uses.
+    spend = applicable.config;
+    spendSource = 'applicable-preset';
+    if (edited) {
       notes.push(
-        `A spend limit cannot use these prices for ${model}: no schedule is known to apply on ${utcDate(at)}. Enter prices by hand to use a spend limit.`,
+        `The spend limit for ${model} uses the official schedule "${applicable.config.label}", not the manually entered prices.`,
       );
     }
+  } else if (estimateSource === 'manual') {
+    spend = estimate;
+    spendSource = 'manual';
+    notes.push(
+      `The spend limit for ${model} uses the prices you entered (user-provided). No verified price schedule applies to it on ${utcDate(at)}.`,
+    );
+  } else if (estimateSource === 'preset') {
+    notes.push(
+      `A spend limit cannot use these prices for ${model}: no schedule is known to apply on ${utcDate(at)}. Enter prices by hand to use a spend limit.`,
+    );
   }
   return {
     model,
@@ -123,17 +146,23 @@ export function resolvePricingPlan(
     frozenAt: now.toISOString(),
     startDate: utcDate(now),
     models: Object.fromEntries(
-      activeModels.map((m) => [m, planFor(m, selectedPricing(selection, m), now)]),
+      activeModels.map((m) => [
+        m,
+        planFor(m, selectedPricing(selection, m), now, selection.incomplete?.[m]),
+      ]),
     ),
   };
 }
 
-/** Models for which a spend limit cannot be enforced, with the reason. Empty when it can be enforced everywhere. */
+/**
+ * Models for which a spend limit cannot be enforced, each with the reason and what to do about it.
+ * Empty when the limit can be enforced for every model.
+ */
 export function spendLimitProblems(plan: PricingPlan): string[] {
   return Object.values(plan.models)
     .filter((m) => m.spend === null)
     .map(
       (m) =>
-        `No applicable prices for ${m.model}. ${m.notes.join(' ') || 'Choose a price preset or enter prices by hand, or clear the spend limit.'}`,
+        `No applicable prices for ${m.model}, so the spend limit cannot be enforced. ${m.notes.join(' ')} Enter a price for every category (uncached input, cached input, output) or choose a verified price preset for ${m.model}, or clear the spend limit.`,
     );
 }

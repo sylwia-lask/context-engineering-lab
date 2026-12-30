@@ -21,6 +21,7 @@ const requirements = (over: Partial<HybridRequirements> = {}): HybridRequirement
   date: '2027-06-12',
   optimizationObjective: 'cheapest',
   selectionRequested: true,
+  currentSearchOnly: [],
   ...over,
 });
 
@@ -130,7 +131,7 @@ describe('hybrid architectures: one request per turn, deterministic decision', (
         expect(outcome.ok).toBe(true);
         expect(outcome.ok && outcome.reply).toMatch(/No flight satisfies/);
         expect(agent.lastTurn).toMatchObject({
-          outcome: 'no-eligible',
+          outcome: 'no-eligible-candidate',
           eligibleCandidates: 0,
           selectedFlightId: null,
         });
@@ -155,7 +156,11 @@ describe('hybrid architectures: one request per turn, deterministic decision', (
         const agent = agentFor(architecture, scripted([requirements({ origin: null })]));
         const outcome = await agent.send('Find a flight.');
         expect(outcome.ok && outcome.reply).toContain('origin');
-        expect(agent.lastTurn).toMatchObject({ outcome: 'no-eligible', candidatesRetrieved: null });
+        expect(agent.lastTurn).toMatchObject({
+          outcome: 'incomplete-route',
+          candidatesRetrieved: null,
+          outcomeDetail: { kind: 'incomplete-route', missing: ['origin'] },
+        });
         const unknown = agentFor(
           architecture,
           scripted([requirements({ destination: 'Atlantis' })]),
@@ -242,6 +247,7 @@ describe('Architecture F: full history, no hidden previous state', () => {
     expect(second).not.toContain('Previous requirements');
     expect(second).not.toContain('"maximumPrice"'); // the previous extraction JSON is not passed on
     expect(second).not.toContain('selectionRequested');
+    expect(second).not.toContain('currentSearchOnly');
     expect(client.seen[1].systemInstruction).toContain(
       'Reconstruct the complete set of requirements',
     );
@@ -321,6 +327,7 @@ describe('Architecture G: incremental state, no hidden history', () => {
     expect(second).not.toContain('no French layovers');
     expect(second).not.toContain(reply);
     expect(second).not.toContain('selectionRequested');
+    expect(second).not.toContain('currentSearchOnly');
     expect(client.seen[1].contents).toHaveLength(1);
     // The carried state is the validated state without the per-turn flag.
     expect(agent.strategy.saveState()).not.toHaveProperty('selectionRequested');
@@ -357,7 +364,7 @@ describe('Architecture G: incremental state, no hidden history', () => {
     const added = Object.keys(
       (client.seen[0].responseJsonSchema as { properties: object }).properties,
     ).filter((k) => !(k in (TRAVEL_STATE_SCHEMA as { properties: object }).properties));
-    expect(added).toEqual(['selectionRequested']);
+    expect(added).toEqual(['selectionRequested', 'currentSearchOnly']);
   });
 
   it('updates its state on turns that do not ask for a flight', async () => {
@@ -461,5 +468,136 @@ describe('both architectures share the decision', () => {
     const agent = agentFor(HYBRID_FULL_HISTORY_ID);
     await agent.send('Find a flight.');
     expect(agent.requests.every((r) => r.purpose !== 'main')).toBe(true);
+  });
+});
+
+describe('requirement scope: limited to the current search, until revoked, replaced, cancelled', () => {
+  const limited = (over: Partial<HybridRequirements> = {}) =>
+    requirements({ latestArrival: '17:00', currentSearchOnly: ['latestArrival'], ...over });
+  const carried = (agent: HybridAgent) => agent.strategy.saveState() as Record<string, unknown>;
+  it('Architecture G ends a requirement limited to one search after that search, without the user lifting it', async () => {
+    const client = scripted([
+      limited({ maximumPrice: 400 }), // "<deadline>, this search only. Find a flight."
+      requirements({ maximumPrice: 400 }), // the next search: the limit is gone, the price limit stays
+    ]);
+    const agent = agentFor(HYBRID_INCREMENTAL_STATE_ID, client);
+    await agent.send('Arrive early, this search only. Find a flight.');
+    const withDeadline = agent.lastTurn!;
+    expect(withDeadline.requirements!.latestArrival).toBe('17:00'); // the search used it
+    expect(withDeadline.currentSearchOnly).toEqual(['latestArrival']);
+    expect(withDeadline.expiredFields).toEqual(['latestArrival']);
+    expect(carried(agent)).toMatchObject({ latestArrival: null, maximumPrice: 400 });
+    await agent.send('Search again.');
+    expect(textOfRequest(client.seen[1])).toContain('"latestArrival": null');
+    expect(textOfRequest(client.seen[1])).toContain('"maximumPrice": 400');
+    expect(agent.lastTurn!.expiredFields).toEqual([]);
+    expect(agent.lastTurn!.eligibleCandidates!).toBeGreaterThan(withDeadline.eligibleCandidates!);
+  });
+  it('keeps a limited requirement until a search happens, then ends it', async () => {
+    const client = scripted([
+      limited({ selectionRequested: false }), // stated, no search yet
+      limited({ currentSearchOnly: [] }), // "Find a flight." The model copies the previous state.
+      requirements(),
+    ]);
+    const agent = agentFor(HYBRID_INCREMENTAL_STATE_ID, client);
+    await agent.send('Arrive early, this search only.');
+    expect(carried(agent)).toMatchObject({ latestArrival: '17:00' });
+    expect(agent.lastTurn!.expiredFields).toEqual([]);
+    await agent.send('Now find a flight.');
+    expect(textOfRequest(client.seen[1])).toContain('"latestArrival": "17:00"');
+    expect(agent.lastTurn!.expiredFields).toEqual(['latestArrival']);
+    expect(carried(agent)).toMatchObject({ latestArrival: null });
+  });
+  it('does not end it when no search ran (incomplete route, unknown airport, search error)', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([limited({ origin: null }), limited({ origin: null, currentSearchOnly: [] })]),
+    );
+    await agent.send('Arrive early, this search only. Find a flight.');
+    expect(agent.lastTurn!.outcome).toBe('incomplete-route');
+    expect(agent.lastTurn!.expiredFields).toEqual([]);
+    expect(carried(agent)).toMatchObject({ latestArrival: '17:00' });
+  });
+  it('restores the value that was active before the limited one', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([
+        requirements({ latestArrival: '20:00', selectionRequested: false }), // persistent
+        limited({ currentSearchOnly: ['latestArrival'] }), // 17:00 for this search only
+      ]),
+    );
+    await agent.send('I must arrive before eight in the evening.');
+    await agent.send('Before five this time only. Find a flight.');
+    expect(agent.lastTurn!.requirements!.latestArrival).toBe('17:00');
+    expect(carried(agent)).toMatchObject({ latestArrival: '20:00' });
+  });
+  it('keeps a requirement that the user replaced with an unlimited value', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([
+        limited({ selectionRequested: false }),
+        requirements({ latestArrival: '19:00' }), // replaced, no longer limited
+      ]),
+    );
+    await agent.send('Arrive early, this search only.');
+    await agent.send('Actually make it seven in the evening for good. Find a flight.');
+    expect(agent.lastTurn!.expiredFields).toEqual([]);
+    expect(carried(agent)).toMatchObject({ latestArrival: '19:00' });
+  });
+  it('drops a limited requirement the user cancelled and restores nothing', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([
+        requirements({ latestArrival: '20:00', selectionRequested: false }),
+        limited({ selectionRequested: false }),
+        requirements({ latestArrival: null, selectionRequested: false }), // cancelled
+        requirements({ latestArrival: null }), // a later search
+      ]),
+    );
+    await agent.send('Arrive before eight.');
+    await agent.send('Before five, this search only.');
+    await agent.send('Forget the arrival limit.');
+    expect(carried(agent)).toMatchObject({ latestArrival: null });
+    await agent.send('Find a flight.');
+    expect(agent.lastTurn!.requirements!.latestArrival).toBeNull();
+    expect(carried(agent)).toMatchObject({ latestArrival: null });
+  });
+  it('keeps a requirement that is active until revoked, and a persistent one, across searches', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([
+        requirements({ maximumPrice: 300, maximumStops: 1 }), // "temporary, until I say so", no limit to one search
+        requirements({ maximumPrice: 300, maximumStops: 1 }),
+        requirements({ maximumPrice: 300, maximumStops: null }),
+      ]),
+    );
+    await agent.send('A stop at most for now, and under 300. Find a flight.');
+    await agent.send('Find another.');
+    expect(carried(agent)).toMatchObject({ maximumPrice: 300, maximumStops: 1 });
+    await agent.send('The stop limit is lifted. Find a flight.');
+    expect(carried(agent)).toMatchObject({ maximumPrice: 300, maximumStops: null });
+  });
+  it('restores the pending expiry when a turn fails', async () => {
+    const agent = agentFor(
+      HYBRID_INCREMENTAL_STATE_ID,
+      scripted([
+        limited({ selectionRequested: false }),
+        'garbage',
+        limited({ currentSearchOnly: [] }),
+      ]),
+    );
+    await agent.send('Arrive early, this search only.');
+    await agent.send('Find a flight.'); // fails
+    await agent.send('Find a flight.');
+    expect(agent.lastTurn!.expiredFields).toEqual(['latestArrival']);
+  });
+  it('Architecture F carries no expiry state: the scope is rebuilt from the conversation', async () => {
+    const client = scripted([limited(), requirements()]);
+    const agent = agentFor(HYBRID_FULL_HISTORY_ID, client);
+    await agent.send('Arrive early, this search only. Find a flight.');
+    expect(agent.lastTurn!.expiredFields).toEqual([]);
+    expect(agent.strategy.saveState()).toBeNull();
+    await agent.send('Search again.');
+    expect(client.seen[1].systemInstruction).toContain('limited to the current search');
   });
 });

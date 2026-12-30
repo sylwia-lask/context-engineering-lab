@@ -425,7 +425,7 @@ describe('multi-model execution', () => {
 
   it('exports the complete experimental provenance', () => {
     const summary = JSON.parse(exportSummaryJson(result));
-    expect(summary.schemaVersion).toBe(4);
+    expect(summary.schemaVersion).toBe(5);
     expect(summary.modelComparison).toEqual({
       enabled: true,
       primaryModel: LITE,

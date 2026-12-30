@@ -106,7 +106,7 @@ function respond(options: MockModelOptions, request: LlmRequest, n: number): Llm
           }
         : EMPTY_TRAVEL_STATE;
       const body = hybrid
-        ? { ...state, selectionRequested: turn?.requiresSelection ?? false }
+        ? { ...state, selectionRequested: turn?.requiresSelection ?? false, currentSearchOnly: [] }
         : state;
       return reply({ parts: [{ text: JSON.stringify(body) }] }, request, n, reportCache);
     }

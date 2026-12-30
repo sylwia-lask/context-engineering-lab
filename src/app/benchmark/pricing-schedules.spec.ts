@@ -151,18 +151,31 @@ describe('the frozen pricing plan', () => {
     expect(later.models[FLASH_3_8].spend?.presetId).toBe(FROM_2027);
   });
 
-  it('keeps manual prices as entered, for the estimate and for the spend limit', () => {
-    const manual = {
-      label: 'mine',
-      inputPerMillion: 9,
-      cachedInputPerMillion: 1,
-      outputPerMillion: 20,
-      thinkingPerMillion: null,
-    };
-    const m = resolvePricingPlan(sel({ pricing: manual }), [FLASH_3_8], day).models[FLASH_3_8];
+  const manual = {
+    label: 'mine',
+    inputPerMillion: 9,
+    cachedInputPerMillion: 1,
+    outputPerMillion: 20,
+    thinkingPerMillion: null,
+  };
+  it('keeps manual prices as entered for the estimate, and for the spend limit of a model without verified prices', () => {
+    const custom = 'my-custom-model';
+    const m = resolvePricingPlan({ primaryModel: custom, pricing: manual }, [custom], day).models[
+      custom
+    ];
     expect(m.estimateSource).toBe('manual');
     expect(m.spend).toBe(manual);
+    expect(m.spendSource).toBe('manual');
+    expect(m.notes.join(' ')).toContain('user-provided');
     expect(m.differsFromApplicable).toBe(false);
+  });
+  it('limits a model with verified applicable prices by those prices, not by edited manual prices', () => {
+    const m = resolvePricingPlan(sel({ pricing: manual }), [FLASH_3_8], day).models[FLASH_3_8];
+    expect(m.estimateSource).toBe('manual');
+    expect(m.estimate).toBe(manual); // the comparison estimate keeps what was entered
+    expect(m.spendSource).toBe('applicable-preset');
+    expect(m.spend?.presetId).toBe(THROUGH_2026);
+    expect(m.spend?.inputPerMillion).toBe(0.75);
   });
 
   it('does not apply the prices of one model to another', () => {

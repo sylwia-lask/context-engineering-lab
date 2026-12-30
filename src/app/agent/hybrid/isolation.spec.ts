@@ -128,8 +128,9 @@ describe('what the extraction instructions say', () => {
     expect(Object.keys(hybrid.properties)).toEqual([
       ...Object.keys(base.properties),
       'selectionRequested',
+      'currentSearchOnly',
     ]);
-    expect(hybrid.required).toEqual([...base.required, 'selectionRequested']);
+    expect(hybrid.required).toEqual([...base.required, 'selectionRequested', 'currentSearchOnly']);
     // Strategy E's own schema did not gain the new field.
     expect(Object.keys(base.properties)).not.toContain('selectionRequested');
     expect(EXTRACTION_INSTRUCTION).not.toContain('selectionRequested');

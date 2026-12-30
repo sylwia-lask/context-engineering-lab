@@ -1,6 +1,31 @@
 # Experimental protocols
 
-Five protocols for the lab, each with a question, a variable and the confounders to report. Read [METHODOLOGY.md](METHODOLOGY.md) first: it defines the metrics and what they cannot show. Nothing here is a result. No protocol says which strategy should win, and no number in this file was measured by the author for these protocols.
+Eight protocols for the lab, each with a question, a variable and the confounders to report. Protocols 1 to 5 use a single model and the context strategies. Protocols 6 to 8 use the optional model comparison and the optional hybrid architectures. Read [METHODOLOGY.md](METHODOLOGY.md) first: it defines the metrics and what they cannot show. Nothing here is a result. No protocol says which strategy should win, and no number in this file was measured for these protocols. Every setting named below is available in the Benchmark setup of the app.
+
+| # | Protocol | Question | Needs |
+| --- | --- | --- | --- |
+| 1 | [Minimal smoke test](#1-minimal-smoke-test) | Does the pipeline work and what does the usage metadata look like? | one model |
+| 2 | [Retention benchmark](#2-retention-benchmark) | Do strategies keep requirements stated once, long ago? | one model |
+| 3 | [Context interference benchmark](#3-context-interference-benchmark) | How do strategies cope with obsolete material, and what does it cost? | one model |
+| 4 | [Controlled context length benchmark](#4-controlled-context-length-benchmark) | What does neutral extra context do to a fixed decision? | one model |
+| 5 | [Structured State ablation](#5-structured-state-ablation) | What does the previous assistant answer add? | one model |
+| 6 | [Optional model capability comparison](#6-optional-model-capability-comparison) | Does a more capable model compensate for weaker context management? | Compare models |
+| 7 | [LLM-driven versus deterministic selection](#7-llm-driven-versus-deterministic-selection) | What changes when code selects the flight? | hybrid architectures |
+| 8 | [Full-history versus incremental hybrid extraction](#8-full-history-versus-incremental-hybrid-extraction) | Does incremental extraction differ from rebuilding the requirements? | hybrid architectures |
+
+## A first, inexpensive experiment
+
+If you only want to look around, run this before anything larger. It is a pilot, not a measurement.
+
+1. Open **Benchmark**, keep the header model, and leave **Compare models** and the hybrid architectures off.
+2. Scenario **Steve, I Already Told You That**, length **short** (5 turns, 4 scored decisions), dataset **small**.
+3. Select two conditions: **Full history** and **Current message only** (the stateless control). Leave the other strategies unticked.
+4. Repetitions **2**, order **counterbalanced**. Two cells need two rotations, so this is one balanced block.
+5. A model with a verified price preset gets its cost estimate automatically. Set a **spend limit** of a few USD if you want a guard, and keep the default request and token limits.
+6. Read the estimate in the run panel, tick the confirmation and press Start.
+7. Read the result in this order: did the runs complete (reliability table), then the verdict of each condition per turn. A decision that Current message only also gets right did not need memory. A decision that it fails and Full history gets right did.
+
+You have seen that the pipeline works and what the scenario separates. You have not ranked anything: two runs per condition is a pilot.
 
 ## Before any measurement
 
@@ -20,7 +45,7 @@ Five protocols for the lab, each with a question, a variable and the confounders
 | Not allowed to say | A ranking, an effect, a cause. | A claim beyond this model, dataset and scenario. A cause that the design cannot isolate. |
 | Label in text and figures | **Pilot (n = 1 run per condition)** | **n = k runs per condition, balanced order** |
 
-**Rotations.** A Williams balanced Latin square has as many rows as there are conditions when that number is even, and twice as many when it is odd. Seven conditions (five strategies and two controls) need 14 repetitions for one balanced block. Eight (adding the second Structured State configuration) need 8. Provider caching is shared across runs and strategies, so order matters for cached %, cost and latency.
+**Rotations.** The order is a Williams balanced Latin square over the **active experimental cells**: the selected conditions times the active models. It has as many rows (rotations) as there are cells when that number is even, and twice as many when it is odd, so the number depends on your selection. One model with seven conditions (five strategies and two controls) needs 14 repetitions for one balanced block. Eight conditions (adding the second Structured State configuration) need 8, two conditions need 2, and two models with three conditions each (six cells) need 6. The run panel shows the number for the current selection and says when the planned repetitions do not complete a block. Provider caching is shared across runs and strategies, so order matters for cached %, cost and latency.
 
 Mixed readings are normal. Report the raw counts next to every percentage, the number of incomplete runs and the failure kinds. An incomplete run is never ranked, and is never dropped from the reliability table.
 
@@ -32,10 +57,10 @@ Mixed readings are normal. Report the raw counts next to every percentage, the n
 - **Independent variable.** None.
 - **Dependent variables.** Completion of the run, the verdict of each decision, the presence or absence of each usage field, the request count, the cost estimate.
 - **Controlled variables.** Everything: the default configuration.
-- **Recommended configuration.** Conference speaker, short (5 turns), small dataset, **full history**, 1 repetition, the model's price preset, a request limit and a spend limit, "keep the messages of every request" on.
+- **Recommended configuration.** Conference speaker, short (5 turns), small dataset, **full history**, 1 repetition, the price preset that the setup selected automatically (check it), a request limit and a spend limit, "keep the messages of every request" on.
 - **Comparison conditions.** None. You may add **current message only** to see the stateless baseline once.
 - **Confounders.** Everything: one run is one sample of a non-deterministic model.
-- **Interpretation limits.** A smoke test says that the pipeline works and what the metadata look like. It is not a measurement of anything. Use it to size the limits for the real runs (the setup shows the possible number of requests, including strategy overhead).
+- **Interpretation limits.** A smoke test says that the pipeline works and what the metadata look like. It is not a measurement of anything. Use it to size the limits for the real runs (the setup shows the possible number of requests, including strategy overhead). Export the diagnostic file with messages and read the raw `usageMetadata` of every request: how often `cachedContentTokenCount` is present per strategy (a missing field is not assumed to be zero), whether `candidatesTokenCount` is ever missing, and how often the claim diagnostic reports a mismatch. Read the reliability table before anything else.
 
 ## 2. Retention benchmark
 
@@ -47,7 +72,7 @@ Mixed readings are normal. Report the raw counts next to every percentage, the n
   - Total tokens, scored-turn tokens, tokens per correct decision, reported cached input %, requests, latency, estimated cost. Read the full conversation and the scored turns apart.
   - Reliability: complete runs, failure kinds, retries.
 - **Controlled variables.** Model, generation settings, system prompt, tool declarations, dataset profile, the scenario and its length, search result order (one seeded permutation per repetition, shared by all conditions of that repetition), the limits.
-- **Recommended configuration.** Scenario **Steve, I Already Told You That**, medium (15 turns, 11 scored) for a first run, long (30 turns, 21 scored) for the full one. Small dataset first, large afterwards. Counterbalanced order, a fixed seed, seeded shuffle, default prompt, default generation settings (record that they are defaults). Prices on, limits from the smoke run. Add the **paired variants** A and B once with full history and with the stateless baseline.
+- **Recommended configuration.** Scenario **Steve, I Already Told You That**, medium (15 turns, 11 scored) for a first run, long (30 turns, 21 scored) for the full one. Small dataset first, large afterwards. Counterbalanced order, a fixed seed, seeded shuffle, default prompt, default generation settings (record that they are defaults). Prices on, limits from the smoke run. Run the **paired variants** A and B as two more, separate benchmarks (a benchmark has one scenario), once with full history and with the stateless baseline. For a first pilot choose the medium length with the small dataset and at least 6 repetitions, then repeat with the large dataset.
 - **Comparison conditions.** The five strategies, **current message only** (does the scenario need memory at all?) and the **informed reference** (what does the model do when it is told exactly what the traveller needs?). Neither control is a bound that a strategy must stay below.
 - **Confounders.**
   - The two controls execute **only the scored turns**. Their full-conversation totals do not cover the same work as a strategy's. Compare scored-turn totals, and say that this view does not isolate the cost of decisions.
@@ -55,6 +80,7 @@ Mixed readings are normal. Report the raw counts next to every percentage, the n
   - Strong dependence does not prove that a correct answer retrieved the memory.
   - The summarizer and the extractor are the same model as the agent, with single untuned settings. Structured state has a hand-designed domain schema and sees its previous answer by default.
   - Provider caching and run order. Prompt size and strategy are not separable in cached % and cost.
+  - One turn states a requirement that applies to a single search ("this search only") and later turns expect it gone. The strategies have no mechanism that ends it: whether a strategy drops it depends on what the model does with its context.
 - **Interpretation limits.** One model, one fictional domain, one scenario. Decisions of a run are correlated. The result describes these strategies with these settings.
 
 ## 3. Context interference benchmark
@@ -102,7 +128,7 @@ Protocols 6 to 8 use two **optional, independent** extensions: model comparison 
 - **Independent variables.** The model (for example `gemini-3.5-flash-lite` and `gemini-3.8-flash`) and the strategy configuration.
 - **Dependent variables.** Decision accuracy and hard constraint satisfaction, accuracy on strongly memory dependent decisions, tokens (input, output, thinking, total), cached input share and its coverage, requests, tool calls, latency, estimated cost, tokens and cost per correct decision, completion and failures.
 - **Controlled variables.** By construction: scenario and version, dataset and profile, search permutation per repetition, prompts, system prompt, tools, evaluation, generation settings and limits. Set the **thinking level explicitly** to a value both models accept, so that provider defaults do not differ.
-- **Recommended configuration.** Scenario **Steve, I Already Told You That**, long, small and large dataset. Tick **Compare models**, add the second model, select Full history, Sliding window, Structured state (and optionally both controls), counterbalanced order. The number of cells is models x conditions: check the rotations that the run panel shows and choose repetitions that complete a block. Apply a spend limit (it uses the schedule that applies on the start date).
+- **Recommended configuration.** Scenario **Steve, I Already Told You That**, long, small and large dataset. Tick **Compare models**, add the second model, select Full history, Sliding window, Structured state (and optionally both controls), counterbalanced order. The number of cells is models x conditions: check the rotations that the run panel shows and choose repetitions that complete a block. Apply a spend limit if you want a guard: it uses the verified price schedule that applies on the start date, and a model without one (for example `gemini-3.6-flash`) needs complete manual prices before the benchmark can start. Both models in the example have verified presets, which are selected automatically.
 - **Comparison conditions.** Use the _within a model_ view to see how the strategies rank for each model, and the _across models_ view to see each condition under each model. Compare a cheaper model with a better strategy against a more capable model with a simple one by reading both views, never one merged ranking.
 - **Confounders.** Provider defaults (thinking level, sampling) differ between models. Token counts come from different tokenizers. A more capable model may use more thinking tokens. Prices differ per model and per schedule, so fewer tokens do not mean a lower cost. Provider caching is shared and order dependent. Model versions can change (the results flag a returned version that differs from the requested ID). Different models can respond with different latency for reasons that are not the context.
 - **Interpretation limits.** Results describe the tested models, configurations and domain only. A model that wins here may not win elsewhere. Decisions of one run are not independent samples, and the lab has no significance test.
@@ -115,7 +141,7 @@ Protocols 6 to 8 use two **optional, independent** extensions: model comparison 
 - **Controlled variables.** Scenario, dataset, search permutation, user prompts, model, generation settings and the evaluation. **Not controlled**, by design: the prompts, the tool exposure and the response generation, which differ between the architectures.
 - **Recommended configuration.** Scenario **The Conference Speaker From Hell** and **Steve, I Already Told You That**, long. Select Full history and Structured state next to both hybrid architectures (and optionally the controls). A single model is enough. Run several repetitions with counterbalanced order.
 - **Comparison conditions.** Full history (A) against F, and Structured state (E) against G, are the closest pairs: the same information reaches the model in a different form and a different job. Read the extraction diagnostics next to accuracy.
-- **Confounders.** The hybrids encode domain knowledge in production code and the model has no tools, so this is an **architectural comparison, not a pure context-length ablation**. The solver has a default objective (cheapest) and a tie-break that are design decisions. Their answers are written by code and have a different length from the agent's replies, which changes the history that F reads. A deterministic solver cannot recover requirements that the model failed to extract. A hybrid turn costs one request, a tool-using agent costs several: compare cost and latency with that in mind, and remember that lower token use does not guarantee lower cost.
+- **Confounders.** The hybrids encode domain knowledge in production code and the model has no tools, so this is an **architectural comparison, not a pure context-length ablation**. The solver has a default objective (cheapest) and a tie-break that are design decisions. Their answers are written by code and have a different length from the agent's replies, which changes the history that F reads. A deterministic solver cannot recover requirements that the model failed to extract. G also ends requirements that the model reports as limited to one search, in code, which neither Strategy A nor Strategy E does. The comparison changes the prompts, the tool exposure, who writes the answer, the number of requests and the handling of search-limited requirements together, so it cannot isolate the effect of deterministic selection alone. A hybrid turn costs one request, a tool-using agent costs several: compare cost and latency with that in mind, and remember that lower token use does not guarantee lower cost.
 - **Interpretation limits.** The hybrids do not show what a better memory does for a tool-using agent. Their accuracy is bounded by extraction quality and by the correctness of the hand-written solver (which is tested against independently defined cases and against the evaluator in the tests). Results hold for the tested models, configurations and domain only.
 
 ## 8. Full-history versus incremental hybrid extraction
@@ -124,7 +150,7 @@ Protocols 6 to 8 use two **optional, independent** extensions: model comparison 
 - **Independent variable.** The hybrid architecture: **F** (full history) or **G** (incremental state).
 - **Dependent variables.** Decision accuracy and hard constraint satisfaction, accuracy by counterfactual memory dependence, the extraction diagnostics (missing, obsolete-retained, wrong, unexpected requirements, wrong objective, wrong selection intent), tokens per request and per run (F grows with the conversation, G stays small), cost and latency.
 - **Controlled variables.** The same solver and the same response format, so that only the extraction input differs. The same model, settings, scenario, dataset and search permutation.
-- **Recommended configuration.** Select only the two hybrid architectures. Scenario **Steve, I Already Told You That**, long, and a repetition count that completes the balanced block (two conditions need two repetitions). Optionally add **Same task, more context** to see that G does not see the filler and F sees its text.
+- **Recommended configuration.** Select only the two hybrid architectures. Scenario **Steve, I Already Told You That**, long, and a repetition count that completes the balanced block (two conditions need two repetitions). Optionally run **Same task, more context** as a second benchmark to see that G does not see the filler and F sees its text.
 - **Comparison conditions.** F against G. Add Strategy A and Strategy E as the LLM-agent references of the same information.
 - **Confounders.** F reads the deterministic replies of earlier turns, G does not, which is the intended difference. G can carry an extraction error forward and F can rebuild from it, so errors propagate differently. An obsolete requirement can be retained by both for different reasons. The model sees a longer input in F, which changes cost and may change latency. Injected tool output is not shown to F (it would contain flight lists), unlike in Strategy A.
 - **Interpretation limits.** It compares two ways of feeding one extractor in one model. It says nothing about incremental versus full extraction in general. Because the same solver is used, differences come from extraction and not from selection, but a single extraction error can decide a turn, so read the diagnostics before the accuracy.
@@ -141,6 +167,7 @@ Protocols 6 to 8 use two **optional, independent** extensions: model comparison 
 - Optimal decisions and hard constraint satisfaction side by side, and the violated constraints.
 - Strong, weak and independent decisions apart, with the statement that even strong dependence does not prove memory retrieval.
 - The limitations of the protocol above.
-- Whether model comparison or hybrid architectures were used, the active models, the requested model IDs and the returned versions, and the price schedule that was frozen for each model.
+- Whether model comparison or hybrid architectures were used, the active models, the requested model IDs and the returned versions, and the price source and schedule that were frozen for each model (automatic, an explicitly selected schedule, or manual prices, which are user-provided).
+- The export schema version and the hybrid extraction version, because results from different versions are not comparable (see [Comparability across versions](METHODOLOGY.md#comparability-across-versions)).
 - For hybrid architectures: the architecture as the independent variable (not a context-length effect), the extraction diagnostics apart from the decision metrics, and the statement that a deterministic solver cannot recover requirements the model failed to extract.
 - That a fresh run is not a cold cache, that provider defaults can differ between models, and that results describe the tested models, configurations and domain only.

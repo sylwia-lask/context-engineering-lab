@@ -6,7 +6,7 @@ import type { Flight } from '../flights/flights';
  * answer would be a second memory channel (the same reason the base system prompt has no
  * requirement list by default). Any flight information it shows comes from the selected flight.
  */
-export const RESPONSE_FORMAT_VERSION = '1.0.0';
+export const RESPONSE_FORMAT_VERSION = '1.1.0';
 
 export type ResponseCase =
   | { readonly kind: 'selected'; readonly flight: Flight }
@@ -14,7 +14,8 @@ export type ResponseCase =
   | { readonly kind: 'not-requested' }
   | { readonly kind: 'incomplete-route'; readonly missing: readonly string[] }
   | { readonly kind: 'unknown-airport'; readonly label: string; readonly value: string }
-  | { readonly kind: 'search-error'; readonly error: string };
+  | { readonly kind: 'search-error'; readonly error: string }
+  | { readonly kind: 'selection-rejected'; readonly error: string };
 
 const time = (dateTime: string) => dateTime.slice(11, 16);
 
@@ -35,5 +36,7 @@ export function composeResponse(response: ResponseCase): string {
       return `I cannot search: "${response.value}" is not an airport I know (${response.label}). I did not select a flight.`;
     case 'search-error':
       return `The flight search did not work (${response.error}). I did not select a flight.`;
+    case 'selection-rejected':
+      return `The flight selection was rejected (${response.error}). I did not select a flight.`;
   }
 }

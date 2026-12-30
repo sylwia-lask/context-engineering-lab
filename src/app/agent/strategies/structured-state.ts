@@ -23,7 +23,7 @@ import {
  *  - The strategy does not know the evaluator's expected state. The evaluator compares the extracted
  *    state with the expected requirements afterwards, only to report mismatches.
  * Results for this strategy therefore answer "what does a hand-designed domain schema buy?", not
- * "what does a generic structured memory buy?". See METHODOLOGY.md.
+ * "what does a generic structured memory buy?". See docs/METHODOLOGY.md.
  */
 export interface TravelState {
   origin: string | null;

@@ -1,4 +1,5 @@
 import { sanitizeSnapshot } from '../agent/sanitize';
+import { describeOutcomeDetail } from '../agent/hybrid/types';
 import type { Content, RequestRecord } from '../agent/types';
 import { APP_VERSION, EXPORT_SCHEMA_VERSION } from '../shared/version';
 import { ACCOUNTING_NOTE } from './accounting';
@@ -87,7 +88,7 @@ function header(result: BenchmarkResult, kind: string, options: ExportOptions) {
       hardConstraintSatisfaction:
         'Satisfied when the final successful selection exists and meets every mandatory constraint, optimal or not. Same evaluated denominator as decision accuracy.',
       compatibility:
-        'Schema 4 adds the experimental cell (model, architecture, condition): modelComparison, pricingPlan (frozen per-model prices), cellId, model, modelVersions and architecture on every run and condition, and hybrid turn details. Schema 3 fields keep their names and meaning. Breaking changes: schemaVersion is 4; config gains compareModels, comparisonModels and pricingByModel; summaries group by cellId (identical to configId when one model is active); executionOrder entries gain model, architecture and cellId; the runs CSV column "model" is now the model of the run and "pricing_config" the prices of that run model; the strategies CSV has one row per cell. A benchmark without model comparison has exactly one active model and one cell per condition.',
+        'Schema 5 changes the hybrid turn diagnostics only: the hybrid outcome "no-eligible" is split into no-eligible-candidate, incomplete-route, unknown-airport, search-error and selection-rejected (selected, not-requested and invalid-output keep their meaning), turn details gain outcomeDetail, currentSearchOnly and expiredFields, and the turns CSV gains hybrid_outcome_detail, hybrid_current_search_only and hybrid_expired_fields. The config gains incompletePricing (models whose manual prices were incomplete, with the missing categories; they have no cost estimate). In the pricing plan, the spend limit of a model with a verified applicable preset now always uses that preset, even when the estimate uses edited manual prices. Estimates and spend limits of a model are never completed with zero prices. No evaluation field changed. Schema 4 adds the experimental cell (model, architecture, condition): modelComparison, pricingPlan (frozen per-model prices), cellId, model, modelVersions and architecture on every run and condition, and hybrid turn details. Schema 3 fields keep their names and meaning. Breaking changes of schema 4: schemaVersion is 4; config gains compareModels, comparisonModels and pricingByModel; summaries group by cellId (identical to configId when one model is active); executionOrder entries gain model, architecture and cellId; the runs CSV column "model" is now the model of the run and "pricing_config" the prices of that run model; the strategies CSV has one row per cell. A benchmark without model comparison has exactly one active model and one cell per condition.',
     },
   };
 }
@@ -678,6 +679,9 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
     'hybrid_selection_requested',
     'hybrid_selection_intent_correct',
     'hybrid_outcome',
+    'hybrid_outcome_detail',
+    'hybrid_current_search_only',
+    'hybrid_expired_fields',
     'hybrid_candidates_retrieved',
     'hybrid_eligible_candidates',
     'hybrid_objective',
@@ -748,6 +752,9 @@ export function exportTurnsCsv(result: BenchmarkResult): string {
       t.hybrid?.selectionRequested,
       t.extractionDiagnostics?.selectionIntent.correct,
       t.hybrid?.outcome,
+      t.hybrid?.outcomeDetail ? describeOutcomeDetail(t.hybrid.outcomeDetail) : null,
+      t.hybrid?.currentSearchOnly?.join(';'),
+      t.hybrid?.expiredFields.join(';'),
       t.hybrid?.candidatesRetrieved,
       t.hybrid?.eligibleCandidates,
       t.hybrid?.objective,

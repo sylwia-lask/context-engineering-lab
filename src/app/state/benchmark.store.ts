@@ -12,7 +12,18 @@ import {
 import { summarizeStrategies } from '../benchmark/aggregate';
 import { duplicateConfigurations } from '../benchmark/configuration';
 import { activeModels, checkBeforeStart } from '../benchmark/experiment';
-import { applicablePreset, presetsFor, type PricingConfig } from '../benchmark/pricing';
+import { applicablePreset, presetById, presetsFor, type PricingConfig } from '../benchmark/pricing';
+import {
+  AUTO_PRICING,
+  NO_MANUAL_PRICES,
+  categoryLabel,
+  manualFromConfig,
+  parsePriceInput,
+  resolveChoice,
+  type ManualPrices,
+  type PricingChoice,
+  type ResolvedPricing,
+} from '../benchmark/pricing-setup';
 import { runBenchmark } from '../benchmark/runner';
 import {
   DEFAULT_BENCHMARK_CONFIG,
@@ -33,13 +44,52 @@ export class BenchmarkStore {
 
   /** The settings the user edits. The model comes from the header, so it is added in `effective`. */
   readonly draft = signal<BenchmarkConfig>({ ...DEFAULT_BENCHMARK_CONFIG });
+  /**
+   * What the experimenter chose for the cost estimate of each model, by model ID. A model without an
+   * entry is on automatic pricing. The entries belong to the model, so switching the header model back
+   * and forth restores its own choice, and one model's prices never reach another.
+   */
+  readonly pricingChoices = signal<Readonly<Record<string, PricingChoice>>>({});
+  /**
+   * The moment prices are resolved at. It moves forward whenever the setup changes and again when a
+   * benchmark starts, so a setup that stays open across a price change never starts with stale prices.
+   */
+  private readonly clock = signal(new Date());
+  /** The models in the order the benchmark will use them, derived from the draft and the header. */
+  private readonly modelsInUse = computed(() =>
+    activeModels({
+      model: this.session.model(),
+      compareModels: this.draft().compareModels,
+      comparisonModels: this.draft().comparisonModels,
+    }),
+  );
+  /** The resolved estimate prices of every ACTIVE model. Inactive models are not resolved at all. */
+  readonly resolvedPricing = computed<Readonly<Record<string, ResolvedPricing>>>(() => {
+    const choices = this.pricingChoices();
+    const now = this.clock();
+    return Object.fromEntries(
+      this.modelsInUse().map((m) => [m, resolveChoice(m, choices[m], now)]),
+    );
+  });
   readonly effective = computed<BenchmarkConfig>(() => {
     const draft = this.draft();
+    const models = this.modelsInUse();
+    const resolved = this.resolvedPricing();
     return {
       ...draft,
       model: this.session.model().trim(),
       // Models configured earlier are kept in the draft, but they only take part while comparing.
       comparisonModels: draft.compareModels ? draft.comparisonModels : [],
+      // Prices come from the per-model choices, for the active models only.
+      pricing: resolved[models[0]]?.config ?? null,
+      pricingByModel: Object.fromEntries(
+        models.slice(1).map((m) => [m, resolved[m]?.config ?? null]),
+      ),
+      incompletePricing: Object.fromEntries(
+        models.flatMap((m) =>
+          resolved[m]?.source === 'manual-incomplete' ? [[m, resolved[m].missing]] : [],
+        ),
+      ),
       strategies: draft.strategies.map((s) =>
         isContextStrategy(s.id)
           ? { id: s.id, settings: resolveSettings(strategyDefinition(s.id), s.settings) }
@@ -51,7 +101,7 @@ export class BenchmarkStore {
   /** The models that will take part: just the header model unless comparison is enabled. */
   readonly activeModels = computed(() => activeModels(this.effective()));
   /** Everything that can be checked before the first request (models, generation settings, prices). */
-  readonly startCheck = computed(() => checkBeforeStart(this.effective()));
+  readonly startCheck = computed(() => checkBeforeStart(this.effective(), this.clock()));
   /** Why a model cannot be added, or null. Set by `addComparisonModel`. */
   readonly modelError = signal<string | null>(null);
 
@@ -137,6 +187,7 @@ export class BenchmarkStore {
 
   update(patch: Partial<BenchmarkConfig>): void {
     this.draft.update((c) => ({ ...c, ...patch }));
+    this.clock.set(new Date());
     this.acknowledged.set(false);
   }
 
@@ -189,29 +240,56 @@ export class BenchmarkStore {
     return this.draft().strategies.find((s) => s.id === id)?.settings[key] ?? fallback;
   }
 
-  /** Sets the prices of the primary (header) model. */
-  setPricing(pricing: PricingConfig | null): void {
-    this.update({ pricing });
+  /** Sets how the cost of one model is estimated. The choice belongs to that model only. */
+  setPricingChoice(model: string, choice: PricingChoice): void {
+    this.pricingChoices.update((c) => ({ ...c, [model]: choice }));
+    this.clock.set(new Date());
+    this.acknowledged.set(false);
   }
-
-  /** Sets the prices of a model of the comparison. For the primary model it is `setPricing`. */
-  setModelPricing(model: string, pricing: PricingConfig | null): void {
-    if (model === this.effective().model) {
-      this.setPricing(pricing);
-    } else {
-      this.update({ pricingByModel: { ...this.draft().pricingByModel, [model]: pricing } });
+  /** Back to the automatic, currently applicable official prices (if the model has any). */
+  useAutomaticPricing(model: string): void {
+    this.setPricingChoice(model, AUTO_PRICING);
+  }
+  /** One explicitly chosen schedule, historical or future ones included. It never follows the date. */
+  usePricingPreset(model: string, presetId: string): void {
+    if (presetById(presetId)?.model === model) {
+      this.setPricingChoice(model, { mode: 'preset', presetId });
     }
   }
-
-  /** The prices the experimenter chose for a model. */
-  pricingOf(model: string): PricingConfig | null {
-    return model === this.effective().model
-      ? this.draft().pricing
-      : (this.draft().pricingByModel[model] ?? null);
+  /** Turns the cost estimate of a model off. Nothing restores its prices afterwards. */
+  disablePricing(model: string): void {
+    this.setPricingChoice(model, { mode: 'off' });
   }
-
-  /** The official list price that applies today to the header model, if there is a verified preset. */
-  readonly preset = computed(() => applicablePreset(this.session.model()));
+  /**
+   * Enters one manual price of a model. The other categories keep the values the model has now (a
+   * copy of the preset it started from, or nothing). An empty input is a missing price, never zero.
+   */
+  setManualPrice(model: string, key: keyof ManualPrices, raw: string): void {
+    const current = this.pricingChoices()[model] ?? AUTO_PRICING;
+    const resolved = this.resolvedPricing()[model] ?? resolveChoice(model, current, this.clock());
+    const base: ManualPrices =
+      current.mode === 'manual'
+        ? current.prices
+        : resolved.config
+          ? manualFromConfig(resolved.config)
+          : NO_MANUAL_PRICES;
+    this.setPricingChoice(model, {
+      mode: 'manual',
+      prices: { ...base, [key]: parsePriceInput(raw) },
+    });
+  }
+  /** The prices the cost estimate of a model uses now, or null when it has none. */
+  pricingOf(model: string): PricingConfig | null {
+    return this.resolvedPricing()[model]?.config ?? null;
+  }
+  /** Why a model has no complete manual prices, in words. Null when it has no such problem. */
+  incompleteMessage(model: string): string | null {
+    const resolved = this.resolvedPricing()[model];
+    return resolved?.source === 'manual-incomplete'
+      ? `Prices for ${model} are incomplete. Missing: ${resolved.missing.map(categoryLabel).join(', ')}.`
+      : null;
+  } /** The official list price that applies today to the header model, if there is a verified preset. */
+  readonly preset = computed(() => applicablePreset(this.session.model(), this.clock()));
 
   /** Every verified price schedule of a model (historical and future ones included). */
   schedulesOf(model: string) {
@@ -220,10 +298,13 @@ export class BenchmarkStore {
 
   /** The schedule that applies today to a model, if one is verified. */
   applicableFor(model: string) {
-    return applicablePreset(model);
+    return applicablePreset(model, this.clock());
   }
 
   async start(): Promise<void> {
+    // Prices are resolved again at this moment: a schedule that changed while the setup was open applies.
+    const now = new Date();
+    this.clock.set(now);
     if (!this.canStart()) {
       return;
     }
@@ -237,6 +318,7 @@ export class BenchmarkStore {
     this.view.benchmarkRunning.set(true);
     try {
       const result = await runBenchmark(config, {
+        now,
         client: this.session.client,
         getSecrets: this.session.secrets,
         signal: this.controller.signal,

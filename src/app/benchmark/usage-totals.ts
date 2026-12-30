@@ -7,7 +7,7 @@ import { combineCosts, estimateCost, type CostEstimate, type PricingConfig } fro
  * A token field is null when no request reported it. null is never the same as 0.
  * Failed and rolled-back attempts count, because their tokens were still used.
  *
- * Cache conventions (see METHODOLOGY.md, "Token accounting"):
+ * Cache conventions (see docs/METHODOLOGY.md, "Token accounting"):
  *  - `cachedTokens` is what the API explicitly reported. Requests that omit the field contribute
  *    nothing to it, and the field is null when no request reported it.
  *  - `reportedCachedRatio` = reported cached tokens / ALL known input tokens. This is the headline

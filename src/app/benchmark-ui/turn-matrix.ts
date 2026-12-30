@@ -1,6 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { toContextEntries } from '../agent/context-entries';
 import { describeFlight } from '../agent/flights/flight-tools';
+import { describeOutcomeDetail } from '../agent/hybrid/types';
 import type { RequestRecord } from '../agent/types';
 import type { RunRecord, TurnResult } from '../benchmark/types';
 import { formatCount, formatLatency } from '../shared/format';
@@ -289,8 +290,18 @@ type VerdictKey = keyof typeof VERDICTS;
             <dl class="bm-facts mono">
               <dt>Outcome</dt>
               <dd>{{ h.outcome ?? 'no response' }}</dd>
+              @if (h.outcomeDetail; as od) {
+                <dt>Outcome detail</dt>
+                <dd>{{ describeDetail(od) }}</dd>
+              }
               <dt>Selection requested (model)</dt>
               <dd>{{ h.selectionRequested ?? 'unknown' }}</dd>
+              <dt>Limited to this search (model)</dt>
+              <dd>{{ (h.currentSearchOnly ?? []).join(', ') || 'none' }}</dd>
+              @if (h.expiredFields.length > 0) {
+                <dt>Ended after this search</dt>
+                <dd>{{ h.expiredFields.join(', ') }}</dd>
+              }
               <dt>Extracted objective</dt>
               <dd>
                 {{ h.objective ?? 'none' }}
@@ -383,6 +394,7 @@ export class TurnMatrix {
   private readonly picked = signal<{ turn: number; column: string } | null>(null);
   protected readonly count = formatCount;
   protected readonly latency = formatLatency;
+  protected readonly describeDetail = describeOutcomeDetail;
   protected readonly color = (c: Column) =>
     cellStyle(c.runs[0].configId, this.store.modelIndex(c.runs[0].model)).color;
 

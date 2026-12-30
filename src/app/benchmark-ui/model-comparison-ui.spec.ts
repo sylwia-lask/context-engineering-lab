@@ -128,7 +128,7 @@ describe('the Benchmark setup keeps comparison and hybrid architectures optional
     )!;
     future.click();
     await settle();
-    expect(TestBed.inject(BenchmarkStore).draft().pricing?.presetId).toBe(
+    expect(TestBed.inject(BenchmarkStore).effective().pricing?.presetId).toBe(
       'gemini-3.8-flash:standard:from-2027-01-01',
     );
   });
@@ -213,5 +213,53 @@ describe('results belong to the executed benchmark', () => {
       'structured-state',
       'structured-state',
     ]);
+  });
+});
+describe('the pricing section of the setup', () => {
+  const priceInput = (el: HTMLElement, label: string) =>
+    Array.from(el.querySelectorAll('.bm-model-pricing label'))
+      .find((l) => l.textContent?.includes(label))!
+      .querySelector('input') as HTMLInputElement;
+  const type = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event('change'));
+  };
+
+  it('names the automatic source and its effective dates without a click', async () => {
+    const { el, settle } = await app();
+    TestBed.inject(SessionStore).model.set(BIG);
+    await settle();
+    const text = el.querySelector('.bm-model-pricing')!.textContent!;
+    expect(text).toContain('Automatic: official list prices');
+    expect(text).toMatch(/through 2026-12-31|from 2027-01-01/);
+    expect(priceInput(el, 'Uncached input').value).not.toBe('');
+  });
+
+  it('shows an incomplete manual entry as incomplete, with the missing categories, and keeps the empty fields empty', async () => {
+    const { el, settle } = await app();
+    TestBed.inject(SessionStore).model.set('gemini-3.6-flash');
+    await settle();
+    type(priceInput(el, 'Uncached input'), '1.5');
+    await settle();
+    const text = el.querySelector('.bm-model-pricing')!.textContent!;
+    expect(text).toContain('incomplete');
+    expect(text).toContain('cached input, output');
+    expect(priceInput(el, 'Cached input').value).toBe('');
+    expect(priceInput(el, 'Output').value).toBe('');
+    expect(TestBed.inject(BenchmarkStore).effective().pricing).toBeNull();
+  });
+
+  it('turns the estimate off and keeps it off', async () => {
+    const { el, settle } = await app();
+    await settle();
+    const off = Array.from(el.querySelectorAll('.bm-model-pricing button')).find((b) =>
+      b.textContent?.includes('Turn off cost estimate'),
+    ) as HTMLButtonElement;
+    off.click();
+    await settle();
+    expect(TestBed.inject(BenchmarkStore).effective().pricing).toBeNull();
+    expect(el.querySelector('.bm-model-pricing')!.textContent).toContain(
+      'Cost estimation is turned off',
+    );
   });
 });

@@ -2,6 +2,7 @@ import { Component, computed, inject } from '@angular/core';
 import { STRATEGY_DEFINITIONS } from '../agent/strategies';
 import type { DatasetProfile } from '../agent/flights/template';
 import { describeRange, presetById, type PricingConfig } from '../benchmark/pricing';
+import type { ManualPrices } from '../benchmark/pricing-setup';
 import { modelProblems } from '../benchmark/experiment';
 import {
   ARCHITECTURE_NAMES,
@@ -496,13 +497,16 @@ const num = (event: Event, fallback = 0) => {
       <h3 class="label">Cost estimate (optional)</h3>
       <p class="hint">
         Estimated from list prices per million tokens. It is not a bill, and free-tier use still has
-        an underlying inference cost.
+        an underlying inference cost. A model with verified official prices uses them automatically.
+        You can enter prices by hand or turn the estimate off. The prices are frozen when the
+        benchmark starts.
       </p>
       @for (m of store.activeModels(); track m) {
         <div class="bm-model-pricing" role="group" [attr.aria-label]="'Prices for ' + m">
           @if (draft().compareModels) {
             <h4 class="label mono">Prices for {{ m }}</h4>
           }
+          <p class="hint" role="note">{{ pricingStatus(m) }}</p>
           <div class="bm-grid">
             @for (f of priceFields; track f.key) {
               <label class="bm-field">
@@ -520,7 +524,7 @@ const num = (event: Event, fallback = 0) => {
           </div>
           <div class="bm-actions">
             @if (store.applicableFor(m); as preset) {
-              <button type="button" class="btn" (click)="usePreset(m, preset.presetId)">
+              <button type="button" class="btn" (click)="store.useAutomaticPricing(m)">
                 Use official list prices for {{ m }}
               </button>
               <small
@@ -532,14 +536,23 @@ const num = (event: Event, fallback = 0) => {
                 >No verified price schedule applies today to {{ m }}. Enter prices by hand.</small
               >
             }
-            @if (store.pricingOf(m)) {
-              <button type="button" class="btn" (click)="store.setModelPricing(m, null)">
-                Clear prices
+            @if (store.resolvedPricing()[m]?.source !== 'off') {
+              <button type="button" class="btn" (click)="store.disablePricing(m)">
+                Turn off cost estimate
               </button>
             }
           </div>
+          @if (store.incompleteMessage(m); as incomplete) {
+            <p class="bm-warn" role="alert">
+              {{ incomplete }} Enter a price for every category (0 is a valid price), or use
+              official prices or turn the estimate off.
+            </p>
+          }
           @if (pricingNote(m); as note) {
             <p class="bm-warn" role="note">{{ note }}</p>
+          }
+          @if (draft().maxEstimatedUsd !== null) {
+            <p class="hint" role="note">{{ spendSourceText(m) }}</p>
           }
           @if (store.schedulesOf(m).length > 1) {
             <details class="bm-advanced">
@@ -552,7 +565,11 @@ const num = (event: Event, fallback = 0) => {
               <ul class="bm-schedules">
                 @for (s of store.schedulesOf(m); track s.presetId) {
                   <li>
-                    <button type="button" class="btn" (click)="usePreset(m, s.presetId)">
+                    <button
+                      type="button"
+                      class="btn"
+                      (click)="store.usePricingPreset(m, s.presetId)"
+                    >
                       Use {{ describeRange(s) }}
                     </button>
                     <span class="mono"
@@ -682,35 +699,38 @@ export class BenchmarkSetup {
   }
 
   protected price(model: string, key: keyof PricingConfig): string {
-    const value = this.store.pricingOf(model)?.[key];
+    const choice = this.store.pricingChoices()[model];
+    // An incomplete manual entry shows exactly what was entered: a missing price stays empty.
+    const value =
+      choice?.mode === 'manual'
+        ? choice.prices[key as keyof ManualPrices]
+        : this.store.pricingOf(model)?.[key];
     return typeof value === 'number' ? String(value) : '';
   }
-
-  /** A hand edit makes the prices manual: they no longer claim to be the preset they started from. */
+  /** A hand edit makes the prices manual. An empty input is a missing price, never zero. */
   protected setPrice(model: string, key: keyof PricingConfig, event: Event): void {
-    const current = this.store.pricingOf(model);
-    const base: PricingConfig = current ?? {
-      label: 'Manual prices',
-      inputPerMillion: 0,
-      cachedInputPerMillion: 0,
-      outputPerMillion: 0,
-      thinkingPerMillion: null,
-    };
-    this.store.setModelPricing(model, {
-      ...base,
-      label: current?.presetId ? `Manual prices (edited from ${current.label})` : base.label,
-      presetId: null,
-      [key]: Math.max(0, num(event)),
-    });
+    this.store.setManualPrice(
+      model,
+      key as keyof ManualPrices,
+      (event.target as HTMLInputElement).value,
+    );
   }
-
-  protected usePreset(model: string, presetId: string): void {
-    const preset = presetById(presetId);
-    if (preset) {
-      this.store.setModelPricing(model, preset.config);
+  /** Names the source of the estimate prices of a model and the dates that apply. */
+  protected pricingStatus(model: string): string {
+    return this.store.resolvedPricing()[model]?.description ?? '';
+  }
+  /** Which prices a spend limit would use for this model, and whether the experimenter provided them. */
+  protected spendSourceText(model: string): string {
+    const plan = this.store.startCheck().pricing.models[model];
+    if (!plan) {
+      return '';
     }
+    return plan.spendSource === 'applicable-preset'
+      ? `The spend limit for ${model} uses the official schedule "${plan.spend?.label}", whatever the estimate uses.`
+      : plan.spendSource === 'manual'
+        ? `The spend limit for ${model} uses the prices you entered (user-provided).`
+        : `The spend limit cannot be enforced for ${model}: no complete prices.`;
   }
-
   protected readonly describeRange = describeRange;
 
   /** Explains a price schedule that is not the one that applies today. */

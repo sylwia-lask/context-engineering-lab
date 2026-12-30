@@ -264,7 +264,13 @@ describe('hybrid runs with a mock model (no API request)', () => {
     }
     const detailed = JSON.parse(exportDetailedJson(result));
     const turn = detailed.runs[0].turns[0];
-    expect(turn.hybrid).toMatchObject({ architectureId: F, outcome: expect.any(String) });
+    expect(turn.hybrid).toMatchObject({
+      architectureId: F,
+      outcome: expect.any(String),
+      currentSearchOnly: [],
+      expiredFields: [],
+    });
+    expect(summary.schemaVersion).toBe(5);
     expect(turn.hybrid.extractionInput).toContain('Latest user message');
     expect(turn.extractionDiagnostics.selectionIntent).toBeDefined();
     const csv = exportTurnsCsv(result).split('\n');
@@ -272,6 +278,9 @@ describe('hybrid runs with a mock model (no API request)', () => {
     for (const column of [
       'hybrid_selection_requested',
       'hybrid_outcome',
+      'hybrid_outcome_detail',
+      'hybrid_current_search_only',
+      'hybrid_expired_fields',
       'hybrid_candidates_retrieved',
       'hybrid_eligible_candidates',
       'hybrid_model_latency_ms',
@@ -470,5 +479,32 @@ describe('nothing from the scenario or the evaluation reaches a hybrid architect
 
   it('never uses the control IDs as hybrid conditions', () => {
     expect(HYBRID_IDS).not.toContain(REFERENCE_ID);
+  });
+});
+describe('hybrid outcomes are exported with their detail', () => {
+  it('shows an incomplete route and an invalid output as different outcomes, with their facts', async () => {
+    // The first message leaves out the destination: the model extracted an incomplete route.
+    const incomplete = tamper(mockFor(), (state, request) =>
+      request.contents.length > 0 && state['selectionRequested'] === true
+        ? { ...state, destination: null }
+        : state,
+    );
+    const result = await run({ strategies: sel(G), length: 'short' }, incomplete);
+    const turns = result.runs[0].turns.filter((t) => t.hybrid?.outcome === 'incomplete-route');
+    expect(turns.length).toBeGreaterThan(0);
+    expect(turns[0].hybrid?.outcomeDetail).toEqual({
+      kind: 'incomplete-route',
+      missing: ['destination'],
+    });
+    expect(turns[0].hybrid?.candidatesRetrieved).toBeNull();
+    const csv = exportTurnsCsv(result).split('\n');
+    const header = csv[0].split(',');
+    const row = csv.find((line) => line.includes('incomplete-route'))!;
+    expect(row).toContain('missing: destination');
+    expect(header).toContain('hybrid_outcome_detail');
+    const broken = createMockModelWithGarbage(2);
+    const failed = await run({ strategies: sel(G), length: 'short', maxRetriesPerTurn: 0 }, broken);
+    const last = failed.runs[0].turns.find((t) => t.hybrid?.outcome === 'invalid-output');
+    expect(last?.hybrid?.outcomeDetail).toMatchObject({ kind: 'invalid-output' });
   });
 });

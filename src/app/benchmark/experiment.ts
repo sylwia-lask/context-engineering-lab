@@ -74,6 +74,9 @@ export function normalizeConfig(config: BenchmarkConfig): BenchmarkConfig {
         ([m]) => m !== models[0] && models.includes(m),
       ),
     ),
+    incompletePricing: Object.fromEntries(
+      Object.entries(config.incompletePricing ?? {}).filter(([m]) => models.includes(m)),
+    ),
   };
 }
 
@@ -114,6 +117,7 @@ export function checkBeforeStart(config: BenchmarkConfig, now: Date = new Date()
       primaryModel: config.model.trim(),
       pricing: config.pricing,
       pricingByModel: config.pricingByModel,
+      incomplete: config.incompletePricing,
     },
     models,
     now,

@@ -71,6 +71,8 @@ export interface RunnerDeps {
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** First wait before a retry. Doubles on every further retry. */
   readonly backoffBaseMs?: number;
+  /** The moment that decides which price schedule applies. Default: the current time. The setup passes the moment it resolved the prices at. */
+  readonly now?: Date;
   /** Called after every turn and every run with the result so far. */
   readonly onUpdate?: (result: BenchmarkResult, progress: Progress) => void;
 }
@@ -330,8 +332,14 @@ export async function runBenchmark(
   });
   // Resolved ONCE: a stored result never recalculates its prices.
   const pricingPlan = resolvePricingPlan(
-    { primaryModel: models[0], pricing: config.pricing, pricingByModel: config.pricingByModel },
+    {
+      primaryModel: models[0],
+      pricing: config.pricing,
+      pricingByModel: config.pricingByModel,
+      incomplete: config.incompletePricing,
+    },
     models,
+    deps.now,
   );
   const order = planOrder(config);
   const plans = order.plans;
@@ -363,7 +371,7 @@ export async function runBenchmark(
   const fingerprint = datasetFingerprint();
 
   const snapshot = (current?: RunRecord, finishedAt: string | null = null): BenchmarkResult => ({
-    schemaVersion: 4,
+    schemaVersion: 5,
     status,
     startedAt,
     finishedAt,

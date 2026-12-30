@@ -134,6 +134,12 @@ export interface BenchmarkConfig {
   /** The prices of the additional comparison models, by model ID. Only used while comparing. */
   readonly pricingByModel: Readonly<Record<string, PricingConfig | null>>;
   /**
+   * Active models whose manually entered prices were incomplete when the benchmark was configured, with
+   * the price categories that were missing. Such a model has no cost estimate: incomplete prices are
+   * never completed with zeros. Only active models are kept.
+   */
+  readonly incompletePricing: Readonly<Record<string, readonly string[]>>;
+  /**
    * For scenarios with injected filler: the approximate amount of filler context in tokens. Null: the
    * scenario's own sizes. The measured prompt sizes are recorded per turn, this is only a target.
    */
@@ -169,6 +175,7 @@ export const DEFAULT_BENCHMARK_CONFIG: BenchmarkConfig = {
   generation: {},
   pricing: null,
   pricingByModel: {},
+  incompletePricing: {},
   contextTargetTokens: null,
   keepRequestSnapshots: true,
 };
@@ -347,7 +354,7 @@ export type BenchmarkStatus = 'running' | 'completed' | 'cancelled' | 'budget-ex
 export type BudgetReason = 'requests' | 'tokens' | 'usd' | 'usd-unestimable' | 'usd-needs-pricing';
 
 export interface BenchmarkResult {
-  readonly schemaVersion: 4;
+  readonly schemaVersion: 5;
   readonly status: BenchmarkStatus;
   readonly startedAt: string;
   readonly finishedAt: string | null;
